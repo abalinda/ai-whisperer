@@ -1,0 +1,306 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: MIT · Copyright (c) 2026 Aleksandar Balinda -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="theme-color" content="#e8ece5" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#121512" media="(prefers-color-scheme: dark)">
+<link rel="manifest" href="manifest.webmanifest" crossorigin="use-credentials">
+<link rel="icon" href="icon-192.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&display=swap">
+<link rel="stylesheet" href="app.css">
+<title>AB's AI Deck</title>
+</head>
+<body>
+
+<section id="login" class="login hidden">
+	<div class="logo big">deck<span>_</span></div>
+	<p>Type the passcode set on this machine.</p>
+	<form id="login-form">
+		<input id="passcode" type="password" autocomplete="current-password" placeholder="Passcode" required>
+		<button class="btn primary wide" type="submit">Log in</button>
+	</form>
+</section>
+
+<div id="app" class="app hidden" data-view="list">
+	<nav class="rail">
+		<div class="logo">deck<span>_</span></div>
+		<button class="rail-new" data-action="new"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>New</button>
+		<button class="rail-item" data-nav="list"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/></svg>Sessions<b class="count-badge" data-needs></b></button>
+		<button class="rail-item" data-nav="jobs"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>Jobs<b class="count-badge danger-badge" data-job-errors></b></button>
+		<button class="rail-item" data-nav="settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"/></svg>Settings</button>
+	</nav>
+
+	<section id="list" class="view">
+		<header class="topbar">
+			<div class="logo narrow-only">deck<span>_</span></div>
+			<div class="live" id="live"><i></i><span>LIVE</span></div>
+			<div class="stats" id="stats"></div>
+		</header>
+		<div class="scroll">
+			<div class="node-bar hidden" id="node-bar"></div>
+			<div id="needs"></div>
+			<div class="filter-row">
+				<input class="search" id="search" type="search" placeholder="Search…" autocomplete="off">
+				<div class="segments" id="segments">
+					<button data-group="status" class="on">Status</button>
+					<button data-group="project">Project</button>
+				</div>
+			</div>
+			<div class="chips" id="chips"></div>
+			<div id="groups"></div>
+		</div>
+		<div class="list-dock" id="list-dock">
+			<div class="quick-launch-bar" id="quick-launch"></div>
+			<div class="sendbar hidden" id="list-sendbar"><span class="sendbar-text">Starting in 2 s</span><button type="button" class="btn small" data-sendbar-edit>Edit</button><button type="button" class="btn small primary" data-sendbar-now>Start now</button></div>
+			<form class="ask" id="ask">
+				<input id="ask-input" placeholder="Start a session or speak a command…" autocomplete="off" enterkeyhint="go">
+				<button type="button" class="mic primary-mic" data-mic="ask-input" aria-label="Tap or hold to speak"></button>
+				<button class="go" type="submit" aria-label="Start"><svg viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button>
+			</form>
+			<div class="voice-bar hidden" id="list-voice-bar"></div>
+		</div>
+	</section>
+
+	<section id="pane" class="view">
+		<header class="pane-head" id="pane-head">
+			<button class="icon-btn back" data-nav="list" aria-label="Back"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
+			<div class="pane-info" id="pane-info"></div>
+		</header>
+		<div class="subagents-bar hidden" id="subagents-bar"></div>
+		<div class="chat-wrap" id="chat-wrap">
+			<div class="chat" id="chat"></div>
+			<button type="button" class="jump-bottom hidden" id="jump-bottom" aria-label="Jump to latest">↓ Latest</button>
+		</div>
+		<div class="term-wrap hidden" id="term-wrap"><pre id="term"></pre></div>
+		<div id="prompt-card"></div>
+		<div class="keys hidden" id="keys"></div>
+		<div class="action-strip" id="composer-bar"></div>
+		<div class="sendbar hidden" id="bang-queue"></div>
+		<div class="sendbar hidden" id="pane-sendbar"><span class="sendbar-text">Sending in 2 s</span><button type="button" class="btn small" data-sendbar-edit>Edit</button><button type="button" class="btn small primary" data-sendbar-now>Send now</button></div>
+		<form class="composer" id="composer">
+			<textarea id="text" rows="1" placeholder="Reply or tap/hold mic…" enterkeyhint="send"></textarea>
+			<button type="button" class="mic primary-mic" data-mic="text" aria-label="Tap or hold to speak"></button>
+			<button class="send" type="submit" aria-label="Send"><svg viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></svg></button>
+		</form>
+		<div class="voice-bar hidden" id="pane-voice-bar"></div>
+		<div class="switcher-dock" id="switcher-dock">
+			<div class="switcher" id="switcher"></div>
+		</div>
+	</section>
+
+	<section id="jobs" class="view">
+		<header class="topbar">
+			<div class="logo narrow-only">deck<span>_</span></div>
+			<h1 class="label">Jobs</h1>
+			<button type="button" class="btn small" id="jobs-refresh" style="margin-left:auto">Refresh</button>
+		</header>
+		<div class="scroll" id="jobs-body"></div>
+	</section>
+
+	<section id="settings" class="view">
+		<header class="topbar"><div class="logo narrow-only">deck<span>_</span></div><h1 class="label">Settings</h1></header>
+		<div class="scroll" id="settings-body"></div>
+	</section>
+
+	<section id="empty" class="view empty-main">
+		<div class="logo big">deck<span>_</span></div>
+		<p>Pick a session, or start one.</p>
+		<div class="kbd-hints">
+			<span><kbd id="kbd-search">⌘K</kbd> Search</span>
+			<span><kbd>N</kbd> New</span>
+			<span><kbd>[</kbd><kbd>]</kbd> Switch</span>
+			<span><kbd>Esc</kbd> Close</span>
+		</div>
+	</section>
+
+	<nav class="tabbar">
+		<button data-nav="list"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/></svg>Sessions<b class="count-badge" data-needs></b></button>
+		<button data-nav="jobs"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>Jobs<b class="count-badge danger-badge" data-job-errors></b></button>
+		<button class="tab-new" data-action="new" aria-label="New session"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
+		<button data-nav="settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"/></svg>Settings</button>
+	</nav>
+</div>
+
+<div id="sheet-new" class="sheet hidden"><div class="sheet-body">
+	<h2 class="label">New session</h2>
+	<form id="new-form">
+		<div id="new-node-wrap" class="hidden">
+			<label for="new-node">Machine</label>
+			<select id="new-node"></select>
+		</div>
+		<div id="new-harness-wrap" class="hidden">
+			<label>Harness</label>
+			<input type="hidden" id="new-harness" value="claude">
+			<div class="segments wide" id="new-harness-bar">
+				<button type="button" class="on" data-new-harness="claude">Claude</button>
+				<button type="button" data-new-harness="agy">Gemini</button>
+			</div>
+			<div class="quota-hint mono hidden" id="new-quota-hint"></div>
+		</div>
+		<div id="new-presets" class="preset-chips hidden"></div>
+		<label for="new-prompt" id="new-prompt-label">What should Claude do?</label>
+		<div class="with-mic"><textarea id="new-prompt" rows="3" placeholder="Optional. Leave empty to start with a blank session."></textarea><button type="button" class="mic" data-mic="new-prompt" aria-label="Speak"></button></div>
+		<div class="voice-bar hidden" id="new-voice-bar"></div>
+		<label for="new-folder">Folder</label>
+		<select id="new-folder"></select>
+		<label>Model <span class="label-sub" id="new-model-default"></span></label>
+		<input type="hidden" id="new-model" value="">
+		<div class="pick-grid compact" id="new-model-grid"></div>
+		<div id="new-effort-wrap">
+			<label>Effort <span class="label-sub" id="new-effort-default"></span></label>
+			<input type="hidden" id="new-effort" value="">
+			<div class="segments wide" id="new-effort-bar"></div>
+		</div>
+		<div class="row2">
+			<div><label for="new-mode">Permission mode</label>
+				<select id="new-mode"><option value="auto">auto</option><option value="default">ask each time</option><option value="acceptEdits">accept edits</option><option value="plan">plan</option></select></div>
+			<div><label for="new-name">Name</label><input id="new-name" pattern="[a-z0-9][a-z0-9-]{0,29}" placeholder="from the prompt" autocapitalize="none" autocorrect="off"></div>
+		</div>
+		<label class="check"><input id="new-resume" type="checkbox"> Continue the last conversation in this folder</label>
+		<div class="actions"><button type="button" class="btn" data-close>Cancel</button><button class="btn primary" type="submit">Start</button></div>
+	</form>
+</div></div>
+
+<div id="sheet-model" class="sheet hidden"><div class="sheet-body" id="model-body"></div></div>
+<div id="sheet-slash" class="sheet hidden"><div class="sheet-body" id="slash-body"></div></div>
+<div id="sheet-run-bang" class="sheet hidden"><div class="sheet-body">
+	<div class="sheet-head-row"><h2 class="label">Run in Claude (!)</h2><span class="sheet-badge" id="run-bang-target"></span></div>
+	<p class="hint" id="run-bang-hint" style="margin-top:8px">Runs directly in this session via Claude’s <code>!</code> bash mode so Claude sees the output.</p>
+	<pre class="log-pre" id="run-bang-preview" style="margin-top:10px;max-height:40dvh"></pre>
+	<div class="actions">
+		<button type="button" class="btn" data-close>Cancel</button>
+		<button type="button" class="btn" id="run-bang-copy">Copy only</button>
+		<button type="button" class="btn primary tall" id="run-bang-go">Run in Claude (!)</button>
+	</div>
+</div></div>
+<div id="sheet-menu" class="sheet hidden"><div class="sheet-body" id="menu-body"></div></div>
+
+<div id="sheet-subagent" class="sheet hidden"><div class="sheet-body sheet-wide subagent-sheet-body">
+	<div class="sheet-head-row">
+		<div class="subagent-sheet-title-wrap">
+			<h2 class="label" id="subagent-title">Subagent</h2>
+			<div class="meta subagent-sheet-meta" id="subagent-meta"></div>
+		</div>
+		<span class="state" id="subagent-state"></span>
+	</div>
+	<div class="subagent-live-note hidden" id="subagent-live-note"></div>
+	<div class="chat subagent-chat" id="subagent-chat"></div>
+	<div class="actions"><button type="button" class="btn" data-close>Close</button></div>
+</div></div>
+
+<div id="sheet-handoff" class="sheet hidden"><div class="sheet-body sheet-wide">
+	<div class="sheet-head-row"><h2 class="label">Hand off session</h2><span class="sheet-badge" id="handoff-source"></span></div>
+	<form id="handoff-form">
+		<label>Target machine</label>
+		<div class="handoff-targets" id="handoff-targets"></div>
+		<input type="hidden" id="handoff-target-node" value="">
+		<div id="handoff-harness-wrap" class="hidden">
+			<label>Target harness</label>
+			<input type="hidden" id="handoff-harness" value="claude">
+			<div class="segments wide" id="handoff-harness-bar">
+				<button type="button" class="on" data-handoff-harness="claude">Claude</button>
+				<button type="button" data-handoff-harness="agy">Gemini</button>
+			</div>
+			<div class="quota-hint mono hidden" id="handoff-quota-hint"></div>
+		</div>
+		<div class="handoff-warn hidden" id="handoff-git-warn"></div>
+		<div class="handoff-warn hidden" id="handoff-trust-warn"></div>
+		<label for="handoff-folder">Target folder</label>
+		<select id="handoff-folder"></select>
+		<div class="row2">
+			<div><label for="handoff-model">Model</label><select id="handoff-model"></select></div>
+			<div id="handoff-effort-wrap"><label for="handoff-effort">Effort</label><select id="handoff-effort"></select></div>
+		</div>
+		<div class="row2">
+			<div><label for="handoff-mode">Permission mode</label>
+				<select id="handoff-mode"><option value="auto">auto</option><option value="default">ask each time</option><option value="acceptEdits">accept edits</option><option value="plan">plan</option></select></div>
+			<div><label for="handoff-name">Session name</label><input id="handoff-name" pattern="[a-z0-9][a-z0-9-]{0,29}" placeholder="auto" autocapitalize="none" autocorrect="off"></div>
+		</div>
+		<div class="brief-head">
+			<label for="handoff-prompt">Handoff brief</label>
+			<span class="brief-status mono" id="handoff-status"></span>
+			<button type="button" class="btn small" id="handoff-regen">AI summary</button>
+			<button type="button" class="btn small" id="handoff-raw">Raw</button>
+		</div>
+		<div class="with-mic"><textarea id="handoff-prompt" rows="7" placeholder="Generating handoff brief…"></textarea><button type="button" class="mic" data-mic="handoff-prompt" aria-label="Speak"></button></div>
+		<div class="voice-bar hidden" id="handoff-voice-bar"></div>
+		<label class="check" style="margin-top:12px"><input id="handoff-kill-source" type="checkbox"> End original session after handoff</label>
+		<div class="actions">
+			<button type="button" class="btn" data-close>Cancel</button>
+			<button type="submit" class="btn primary tall" id="handoff-submit">Hand off →</button>
+		</div>
+	</form>
+</div></div>
+
+<div id="sheet-voiceio" class="sheet hidden"><div class="sheet-body">
+	<h2 class="label">voiceio server</h2>
+	<p class="hint">Fast transcription on another machine over Tailscale. Falls back to local Whisper when that machine is offline or asleep.</p>
+	<form id="voiceio-form">
+		<label for="voiceio-url">Server URL</label>
+		<input id="voiceio-url" type="url" placeholder="https://my-mac.your-tailnet.ts.net:8788" autocapitalize="none" autocorrect="off">
+		<label for="voiceio-token">Bearer token (optional)</label>
+		<input id="voiceio-token" type="password" placeholder="Leave blank to keep existing token" autocomplete="off">
+		<div class="voiceio-status mono hidden" id="voiceio-test-status"></div>
+		<div class="actions">
+			<button type="button" class="btn" id="voiceio-test-btn">Test</button>
+			<button type="button" class="btn danger" id="voiceio-clear-btn">Clear</button>
+		</div>
+		<div class="actions">
+			<button type="button" class="btn" data-close>Cancel</button>
+			<button type="submit" class="btn primary">Save</button>
+		</div>
+	</form>
+</div></div>
+
+<div id="sheet-confirm" class="sheet hidden"><div class="sheet-body">
+	<h2 class="label" id="confirm-title">Confirm</h2>
+	<p class="hint" id="confirm-msg"></p>
+	<div class="actions"><button type="button" class="btn" id="confirm-cancel">Cancel</button><button type="button" class="btn primary" id="confirm-ok">Confirm</button></div>
+</div></div>
+
+<div id="sheet-rename" class="sheet hidden"><div class="sheet-body">
+	<h2 class="label">Rename session</h2>
+	<form id="rename-form">
+		<label for="rename-input">New name (lowercase letters, digits and dashes)</label>
+		<input id="rename-input" pattern="[a-z0-9][a-z0-9-]{0,29}" autocapitalize="none" autocorrect="off" required>
+		<div class="actions"><button type="button" class="btn" data-close>Cancel</button><button type="submit" class="btn primary">Rename</button></div>
+	</form>
+</div></div>
+
+<div id="sheet-node" class="sheet hidden"><div class="sheet-body">
+	<h2 class="label" id="node-sheet-title">Add machine</h2>
+	<form id="node-form">
+		<input type="hidden" id="node-edit-id">
+		<div id="node-meta-fields">
+			<label for="node-label">Label</label>
+			<input id="node-label" placeholder="e.g. ops-server" required>
+			<label for="node-url">Board URL</label>
+			<input id="node-url" type="url" placeholder="https://devbox.your-tailnet.ts.net" autocapitalize="none" autocorrect="off" required>
+		</div>
+		<label for="node-passcode">Passcode</label>
+		<input id="node-passcode" type="password" placeholder="Machine board passcode" required>
+		<div class="actions"><button type="button" class="btn" data-close>Cancel</button><button type="submit" class="btn primary" id="node-submit">Connect</button></div>
+	</form>
+</div></div>
+
+<div id="sheet-log" class="sheet hidden"><div class="sheet-body sheet-wide">
+	<div class="log-head">
+		<div>
+			<h2 class="label" id="log-title">Job log</h2>
+			<div class="log-meta mono" id="log-meta"></div>
+		</div>
+		<button type="button" class="btn small" id="log-refresh">Refresh</button>
+	</div>
+	<pre class="log-pre" id="log-text">Loading…</pre>
+	<div class="actions" id="log-actions"></div>
+</div></div>
+
+<div id="toast" class="toast hidden"></div>
+
+<script src="app.js"></script>
+</body>
+</html>

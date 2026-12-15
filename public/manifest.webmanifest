@@ -1,0 +1,14 @@
+{
+	"name": "AB's AI Deck",
+	"short_name": "Deck",
+	"description": "Control your AI agent sessions and machines from your phone.",
+	"start_url": "./",
+	"scope": "./",
+	"display": "standalone",
+	"background_color": "#e8ece5",
+	"theme_color": "#e8ece5",
+	"icons": [
+		{ "src": "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+		{ "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+	]
+}
