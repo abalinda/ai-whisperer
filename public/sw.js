@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Aleksandar Balinda
-// Service worker for drover: shows push notifications and answers from them. No caching:
+// Service worker for ai-whisperer: shows push notifications and answers from them. No caching:
 // the board is live data, and a stale copy would show wrong session states.
 
 self.addEventListener('install', () => self.skipWaiting())
@@ -11,7 +11,7 @@ self.addEventListener('push', (event) => {
 	const actions = []
 	if (data.answer) actions.push({ action: 'answer', title: data.answer.label || 'Yes' })
 	if (data.pane) actions.push({ action: 'open', title: 'Open' })
-	const shown = self.registration.showNotification(data.title || "Drover", {
+	const shown = self.registration.showNotification(data.title || "AI Whisperer", {
 		body: data.body || '',
 		tag: data.tag || 'board',
 		renotify: true,
@@ -33,7 +33,7 @@ async function answer(data) {
 	})
 	if (res.ok) return
 	const error = await res.json().catch(() => ({}))
-	await self.registration.showNotification(`${data.title || "Drover"}: not answered`, {
+	await self.registration.showNotification(`${data.title || "AI Whisperer"}: not answered`, {
 		body: error.error || 'Open the board to answer.',
 		tag: data.tag,
 		icon: 'icon-192.png',

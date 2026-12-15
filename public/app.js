@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Aleksandar Balinda
-// drover v5 front end: multi-machine, SSE realtime, jobs, PR badges, zero build step.
+// ai-whisperer v5 front end: multi-machine, SSE realtime, jobs, PR badges, zero build step.
 const $ = (id) => document.getElementById(id)
 const app = $('app')
 
@@ -754,7 +754,7 @@ function render() {
 	if (!primary.state) return
 	const sessions = allSessions()
 	const needs = sessions.filter(isNeeds)
-	document.title = needs.length ? `(${needs.length}) Drover` : "Drover"
+	document.title = needs.length ? `(${needs.length}) AI Whisperer` : "AI Whisperer"
 	for (const el of document.querySelectorAll('[data-needs]')) el.textContent = needs.length || ''
 	renderJobBadges()
 

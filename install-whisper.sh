@@ -10,7 +10,7 @@ VERSION=v1.9.5
 COMMIT=d1be6fde11ac6e0407606b4e42fe72d34add8037
 MODEL=ggml-small-q5_1.bin
 MODEL_SHA256=ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb
-DIR="$HOME/.local/share/drover/whisper"
+DIR="$HOME/.local/share/ai-whisperer/whisper"
 mkdir -p "$DIR"
 
 if [ ! -x "$DIR/whisper-cli" ]; then

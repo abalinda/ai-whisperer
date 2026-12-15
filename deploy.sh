@@ -9,7 +9,7 @@ set -euo pipefail
 BOARD_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 HOST="${1:?Usage: $0 <ssh-host> [install.sh options]}"
 shift
-REMOTE_DIR="${BOARD_REMOTE_DIR:-drover}" # relative to the remote home folder
+REMOTE_DIR="${BOARD_REMOTE_DIR:-ai-whisperer}" # relative to the remote home folder
 
 echo "→ Syncing the board to $HOST:~/$REMOTE_DIR…"
 rsync -az --exclude .git --exclude .github --exclude .DS_Store "$BOARD_DIR/" "$HOST:$REMOTE_DIR/"

@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Aleksandar Balinda
-# Antigravity (agy) title bridge for drover:
+# Antigravity (agy) title bridge for ai-whisperer:
 # 1. Reads stdin once (first 32 KB) and drains the rest.
-# 2. If inside tmux, atomically saves the JSON payload to ~/.drover/state/<pane>.agy.json.
-# 3. Chains any previously configured title.command saved in ~/.config/drover/agy-prev-title.cmd;
+# 2. If inside tmux, atomically saves the JSON payload to ~/.ai-whisperer/state/<pane>.agy.json.
+# 3. Chains any previously configured title.command saved in ~/.config/ai-whisperer/agy-prev-title.cmd;
 #    otherwise prints a clean concise title (conversation_title or "agy").
 # Never prints errors to stdout.
 
 payload="$( { head -c 32768; cat >/dev/null; } 2>/dev/null || true )"
 
 if [ -n "${TMUX_PANE:-}" ] && [ -n "$payload" ]; then
-	dir="$HOME/.drover/state"
+	dir="$HOME/.ai-whisperer/state"
 	mkdir -p "$dir" 2>/dev/null || true
 	file="$dir/${TMUX_PANE#%}.agy.json"
 	tmp="$file.$$"
@@ -22,7 +22,7 @@ if [ -n "${TMUX_PANE:-}" ] && [ -n "$payload" ]; then
 	fi
 fi
 
-prev_file="$HOME/.config/drover/agy-prev-title.cmd"
+prev_file="$HOME/.config/ai-whisperer/agy-prev-title.cmd"
 if [ -r "$prev_file" ]; then
 	prev_cmd="$(head -n 1 "$prev_file" 2>/dev/null | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
 	if [ -n "$prev_cmd" ]; then
