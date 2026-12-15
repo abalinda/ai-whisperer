@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Aleksandar Balinda
-// claude-board: a phone control board for the Claude Code sessions that run in tmux on this machine.
+// drover: a phone control board for the Claude Code sessions that run in tmux on this machine.
 // No npm dependencies on purpose: nothing to install, nothing to audit.
 import http from 'node:http'
 import https from 'node:https'
@@ -35,17 +35,17 @@ const NODE_NAME_EXPLICIT = Boolean(process.env.BOARD_NODE_NAME)
 const NODE_NAME = process.env.BOARD_NODE_NAME || os.hostname()
 const NODE_ROLE = process.env.BOARD_NODE_ROLE || 'dev'
 const PUBLIC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), 'public')
-const STATE_DIR = path.join(HOME, '.claude-board', 'state')
-const PROMPT_DIR = path.join(HOME, '.claude-board', 'prompts')
-const CONF_DIR = path.join(HOME, '.config', 'claude-board')
-const PUSH_SUBJECT = process.env.BOARD_PUSH_SUBJECT || 'mailto:claude-board@users.noreply.github.com'
+const STATE_DIR = path.join(HOME, '.drover', 'state')
+const PROMPT_DIR = path.join(HOME, '.drover', 'prompts')
+const CONF_DIR = path.join(HOME, '.config', 'drover')
+const PUSH_SUBJECT = process.env.BOARD_PUSH_SUBJECT || 'mailto:drover@users.noreply.github.com'
 const COOKIE_DAYS = 30
 const SHELLS = new Set(['bash', 'zsh', 'sh', 'fish', 'dash', '-bash', '-zsh', 'login'])
 const MODES = new Set(['auto', 'default', 'plan', 'acceptEdits'])
 // When the work root is a monorepo, these subfolders count as their own projects.
 const SUBREPOS = new Set((process.env.BOARD_SUBREPOS || '').split(',').map((s) => s.trim()).filter(Boolean))
 const TRANSCRIPT_ROOT = path.join(HOME, '.claude', 'projects')
-const WHISPER_DIR = path.join(HOME, '.local', 'share', 'claude-board', 'whisper')
+const WHISPER_DIR = path.join(HOME, '.local', 'share', 'drover', 'whisper')
 const WHISPER_MODEL = path.join(WHISPER_DIR, 'ggml-small-q5_1.bin')
 // Words Whisper would otherwise mishear. An initial prompt biases its spelling, nothing else.
 const WHISPER_VOCABULARY = [
@@ -2606,7 +2606,7 @@ const routes = {
 	'POST push/unsubscribe': async ({ endpoint }) => {
 		await writeJson('subscriptions.json', (await loadSubscriptions()).filter((s) => s.endpoint !== endpoint))
 	},
-	'POST push/test': async () => notify({ kind: 'test', tag: `test-${NODE_NAME}`, title: pushTitle("AB's AI Deck"), body: 'Notifications work on this device.', url: './' }),
+	'POST push/test': async () => notify({ kind: 'test', tag: `test-${NODE_NAME}`, title: pushTitle("Drover"), body: 'Notifications work on this device.', url: './' }),
 }
 
 async function handle(req, res) {
@@ -2686,6 +2686,6 @@ http
 			if (!res.headersSent) reply(req, res, error.status || 400, { error: error.message || 'Something went wrong. Try again.' })
 		})
 	})
-	.listen(PORT, '127.0.0.1', () => console.log(`claude-board (${NODE_NAME}/${NODE_ROLE}) listening on 127.0.0.1:${PORT}`))
+	.listen(PORT, '127.0.0.1', () => console.log(`drover (${NODE_NAME}/${NODE_ROLE}) listening on 127.0.0.1:${PORT}`))
 
 watchLoop()

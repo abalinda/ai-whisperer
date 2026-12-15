@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Aleksandar Balinda
-# Set the claude-board passcode. Run it in your own terminal: the passcode never reaches a log or a chat.
+# Set the drover passcode. Run it in your own terminal: the passcode never reaches a log or a chat.
 set -euo pipefail
 read -rsp "New board passcode (at least 12 characters): " first; echo
 read -rsp "Type it again: " second; echo
@@ -11,7 +11,7 @@ printf '%s' "$first" | node -e '
 const crypto = require("node:crypto"), fs = require("node:fs"), path = require("node:path"), os = require("node:os")
 const pass = fs.readFileSync(0, "utf8")
 const salt = crypto.randomBytes(16)
-const dir = path.join(os.homedir(), ".config", "claude-board")
+const dir = path.join(os.homedir(), ".config", "drover")
 fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
 const file = path.join(dir, "passcode.json")
 fs.writeFileSync(file, JSON.stringify({ salt: salt.toString("hex"), hash: crypto.scryptSync(pass, salt, 32).toString("hex") }), { mode: 0o600 })

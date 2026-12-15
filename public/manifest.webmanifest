@@ -1,6 +1,6 @@
 {
-	"name": "AB's AI Deck",
-	"short_name": "Deck",
+	"name": "Drover",
+	"short_name": "Drover",
 	"description": "Control your AI agent sessions and machines from your phone.",
 	"start_url": "./",
 	"scope": "./",

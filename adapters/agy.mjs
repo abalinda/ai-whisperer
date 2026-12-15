@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Aleksandar Balinda
-// Antigravity (agy / Gemini) harness adapter helper for claude-board.
+// Antigravity (agy / Gemini) harness adapter helper for drover.
 // Zero npm dependencies: Node 22+ built-ins only.
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'

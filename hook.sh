@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Aleksandar Balinda
-# Claude Code hook for claude-board: keep the latest hook event of each tmux pane, and its last prompt.
+# Claude Code hook for drover: keep the latest hook event of each tmux pane, and its last prompt.
 # It prints nothing, so it never changes what Claude does. Only the first 8 KB are kept:
 # the top-level fields the board reads come before any tool output.
 if [ -z "${TMUX_PANE:-}" ]; then
 	cat >/dev/null
 	exit 0
 fi
-dir="$HOME/.claude-board/state"
+dir="$HOME/.drover/state"
 mkdir -p "$dir"
 file="$dir/${TMUX_PANE#%}.json"
 {

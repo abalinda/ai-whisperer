@@ -2,9 +2,9 @@
 
 <img src="public/icon-192.png" width="88" alt="">
 
-# AB's AI Deck
+# Drover
 
-**`deck_` · Watch and steer your AI coding agents from your phone.**
+**`drover_` · Watch and steer your herd of AI coding agents from your phone.**
 
 A mobile-first control deck for Claude Code and Gemini (`agy`) sessions that run in `tmux` on your own machines.<br>
 One Node server, no npm dependencies, no build step.
@@ -19,7 +19,7 @@ One Node server, no npm dependencies, no build step.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset=".github/assets/hero-dark.webp">
-  <img src=".github/assets/hero-light.webp" width="100%" alt="The deck on a laptop and a phone: one session waits for an answer, two are working, and the chat view shows a live subagent.">
+  <img src=".github/assets/hero-light.webp" width="100%" alt="Drover on a laptop and a phone: one session waits for an answer, two are working, and the chat view shows a live subagent.">
 </picture>
 
 <sub>The screenshots come from a demo machine with made-up projects.</sub>
@@ -28,7 +28,7 @@ One Node server, no npm dependencies, no build step.
 
 ## About
 
-You start long-running coding agents, then walk away from the desk. The deck tells you which session needs you, lets you answer its question with one tap, and shows what every other session is doing right now.
+You start long-running coding agents, then walk away from the desk. Drover tells you which session needs you, lets you answer its question with one tap, and shows what every other session is doing right now.
 
 It works wherever your agents already run in `tmux`: a laptop, a dev sandbox or an ops server. Each machine runs one small server on `127.0.0.1`. Your phone reaches it over Tailscale or an SSH tunnel, so your session data never passes through a third-party service.
 
@@ -56,9 +56,9 @@ It works wherever your agents already run in `tmux`: a laptop, a dev sandbox or 
 - **Multi-machine direct PWA:** Monitor and control sessions across multiple hosts (e.g. a PR/dev sandbox and a separate ops/cron VPS) from one phone or desktop UI. The browser talks directly to each machine over Tailscale HTTPS or an SSH tunnel so sensitive host data never transits another machine.
 - **Chat + Terminal views:** Incremental JSONL transcript viewer with grouped tool calls, collapsible diffs/outputs, copy buttons on code blocks, timestamps, and an instant toggle to the live ANSI `tmux` terminal.
 - **Live subagents:** Card badges, a session tray and a transcript inspector show what each subagent is doing while the main session works.
-- **Claude Code and Antigravity side by side:** Start Claude Code or Antigravity (`agy`, Gemini) sessions from the same deck. Your Antigravity quota shows in Settings and when you start or hand off a session.
+- **Claude Code and Antigravity side by side:** Start Claude Code or Antigravity (`agy`, Gemini) sessions from the same board. Your Antigravity quota shows in Settings and when you start or hand off a session.
 - **Effortless Model & Effort switching:** Staged bottom sheet with 1-tap presets, combined model + effort updates in one action, per-pane serialized execution, automatic confirmation handling, and cancelable queued switches when a session is busy.
-- **Session handoff:** Move a session to another machine or harness. The deck writes a short brief from the transcript (summarized by Haiku) and adds the git state: uncommitted files, unpushed commits and the open PR.
+- **Session handoff:** Move a session to another machine or harness. Drover writes a short brief from the transcript (summarized by Haiku) and adds the git state: uncommitted files, unpushed commits and the open PR.
 - **Voice-first control:** Inline thumb-zone voice recorder with a live 5-bar RMS audio meter, tap (hands-free silence stop) or press-and-hold (push-to-talk), and voice commands (`yes`, `no`, `stop`, `use opus high`, `next`, `open <name>`, `on <machine> <prompt>`). Supports proxying to a local [`voiceio`](https://github.com/Hugo0/voiceio) server over Tailscale with automatic fallback to on-box `whisper.cpp`.
 - **One-tap `!` command execution:** Shell code blocks in assistant replies include a `▶ Run !` button with a confirmation preview sheet that triggers native `!` bash mode inside the session so the agent sees the full command output directly.
 - **Crons & Jobs panel:** Inspects `crontab -l` and recent job logs, triggers manual/dry runs inside `tmux`, and safely pauses/resumes entries with automatic crontab backups.
@@ -74,7 +74,7 @@ flowchart LR
         server["server.mjs<br/>127.0.0.1:7777"]
         tmux["tmux panes"]
         agent["claude / agy"]
-        state["hook.sh<br/>~/.claude-board/state"]
+        state["hook.sh<br/>~/.drover/state"]
     end
     phone -- "Tailscale HTTPS or SSH tunnel" --> server
     server -- "send-keys · capture-pane" --> tmux
@@ -93,7 +93,7 @@ flowchart LR
 - Each host runs `server.mjs` bound strictly to `127.0.0.1:7777` under `systemd --user` (`KillMode=process`, so `tmux` sessions outlive restarts).
 - Expose each node privately over your tailnet with `tailscale serve` (automatic TLS) or through a local SSH port forward (`ssh-tunnel.sh`).
 - Auth uses an scrypt-hashed passcode (`set-passcode`) issuing 30-day HMAC-signed HttpOnly cookies (same-origin) and Bearer tokens (multi-node), with a 5-failure lockout and strict tailnet/localhost CORS allowlisting. Changing the passcode invalidates all sessions immediately.
-- All runtime state (`passcode.json`, `cookie-secret`, `vapid.json`, `subscriptions.json`, `prefs.json`) stays outside the repo in `~/.config/claude-board/` (`0600`).
+- All runtime state (`passcode.json`, `cookie-secret`, `vapid.json`, `subscriptions.json`, `prefs.json`) stays outside the repo in `~/.config/drover/` (`0600`).
 
 ## Setup
 
@@ -167,5 +167,5 @@ Every source file carries an `SPDX-License-Identifier: MIT` header. You may use,
 ## Disclaimer
 
 - **No warranty.** The software is provided "as is", without warranty of any kind. See [LICENSE](LICENSE) for the full terms.
-- **It controls your terminals.** The deck can type into your `tmux` panes, answer agent prompts and run shell commands. Keep it on a private network (tailnet or SSH tunnel), use a strong passcode, and never expose port `7777` to the public internet.
+- **It controls your terminals.** Drover can type into your `tmux` panes, answer agent prompts and run shell commands. Keep it on a private network (tailnet or SSH tunnel), use a strong passcode, and never expose port `7777` to the public internet.
 - **Not affiliated.** This is an independent personal project. It is not affiliated with, endorsed by or sponsored by Anthropic, Google, Tailscale or GitHub. Claude and Claude Code are trademarks of Anthropic, PBC. Gemini and Antigravity are trademarks of Google LLC. Other names belong to their owners.

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Aleksandar Balinda
-// claude-board v5 front end: multi-machine, SSE realtime, jobs, PR badges, zero build step.
+// drover v5 front end: multi-machine, SSE realtime, jobs, PR badges, zero build step.
 const $ = (id) => document.getElementById(id)
 const app = $('app')
 
@@ -754,7 +754,7 @@ function render() {
 	if (!primary.state) return
 	const sessions = allSessions()
 	const needs = sessions.filter(isNeeds)
-	document.title = needs.length ? `(${needs.length}) AB's AI Deck` : "AB's AI Deck"
+	document.title = needs.length ? `(${needs.length}) Drover` : "Drover"
 	for (const el of document.querySelectorAll('[data-needs]')) el.textContent = needs.length || ''
 	renderJobBadges()
 

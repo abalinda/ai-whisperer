@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Aleksandar Balinda
-# Antigravity (agy) lifecycle hook for claude-board:
+# Antigravity (agy) lifecycle hook for drover:
 # Captures live toolCall, lastUserInput, and lifecycle events for the current tmux pane.
 # CRITICAL: agy requires strict protojson on stdout, so this script ALWAYS prints {} and exits 0.
 
 payload="$( { head -c 16384; cat >/dev/null; } 2>/dev/null || true )"
 
 if [ -n "${TMUX_PANE:-}" ] && [ -n "$payload" ]; then
-	dir="$HOME/.claude-board/state"
+	dir="$HOME/.drover/state"
 	mkdir -p "$dir" 2>/dev/null || true
 	pane_key="${TMUX_PANE#%}"
 	file="$dir/${pane_key}.agy-hook.json"
