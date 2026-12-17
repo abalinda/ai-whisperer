@@ -9,7 +9,7 @@ self.addEventListener('activate', (event) => event.waitUntil(self.clients.claim(
 self.addEventListener('push', (event) => {
 	const data = event.data ? event.data.json() : {}
 	const actions = []
-	if (data.answer) actions.push({ action: 'answer', title: data.answer.label || 'Yes' })
+	if (data.answer && data.nodeId === 'primary') actions.push({ action: 'answer', title: data.answer.label || 'Yes' })
 	if (data.pane) actions.push({ action: 'open', title: 'Open' })
 	const shown = self.registration.showNotification(data.title || "AI Whisperer", {
 		body: data.body || '',
@@ -26,13 +26,15 @@ self.addEventListener('push', (event) => {
 })
 
 async function answer(data) {
+	if (data.nodeId !== 'primary') return open(data)
 	const res = await fetch('api/answer', {
 		method: 'POST',
 		headers: { 'content-type': 'application/json', 'x-board': '1' },
 		body: JSON.stringify({ pane: data.pane, key: data.answer.key, fingerprint: data.fingerprint }),
-	})
-	if (res.ok) return
-	const error = await res.json().catch(() => ({}))
+		signal: AbortSignal.timeout(8000),
+	}).catch(() => null)
+	if (res?.ok) return
+	const error = res ? await res.json().catch(() => ({})) : {}
 	await self.registration.showNotification(`${data.title || "AI Whisperer"}: not answered`, {
 		body: error.error || 'Open the board to answer.',
 		tag: data.tag,
@@ -44,15 +46,17 @@ async function answer(data) {
 }
 
 async function open(data) {
-	const url = new URL(data.url || './', self.registration.scope).href
+	const url = new URL('./', self.registration.scope)
+	const paneKey = data.nodeId && data.pane ? data.nodeId + ':' + data.pane : null
+	if (paneKey) url.hash = 'p=' + encodeURIComponent(paneKey)
 	const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true })
 	for (const client of windows) {
 		if (!client.url.startsWith(self.registration.scope)) continue
 		await client.focus()
-		client.postMessage({ open: data.pane || null, node: data.node || null })
+		client.postMessage({ open: data.pane, nodeId: data.nodeId })
 		return
 	}
-	await self.clients.openWindow(url)
+	await self.clients.openWindow(url.href)
 }
 
 self.addEventListener('notificationclick', (event) => {

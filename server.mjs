@@ -11,12 +11,15 @@ import os from 'node:os'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import { fileURLToPath } from 'node:url'
+import { addCodexRecord, codexArgs, codexInfo, codexScreenChat, codexStatus, codexThreads, codexTranscript } from './adapters/codex.mjs'
+import { expirePictures, withPictures } from './pictures.mjs'
 import { generateVapidKeys, sendPush } from './push.mjs'
 import {
 	AGY_MODES,
 	addAgyRecord,
 	agyModelStateSync,
 	agyStatusOf,
+	agySubagentsOf,
 	findBinary,
 	getAgyCatalog,
 	getAgyUsage,
@@ -24,6 +27,7 @@ import {
 	isAllowedAgyTranscriptPath,
 	parseAgyPrompt,
 	resolveAgyModel,
+	resolveAgySubagentTranscript,
 	resolveAgyTranscriptPath,
 	safeJson,
 } from './adapters/agy.mjs'
@@ -35,7 +39,21 @@ const NODE_NAME_EXPLICIT = Boolean(process.env.BOARD_NODE_NAME)
 const NODE_NAME = process.env.BOARD_NODE_NAME || os.hostname()
 const NODE_ROLE = process.env.BOARD_NODE_ROLE || 'dev'
 const PUBLIC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), 'public')
+const BUILD_ID = crypto
+	.createHash('sha1')
+	.update(
+		Buffer.concat(
+			await Promise.all([
+				fs.readFile(path.join(PUBLIC_DIR, 'index.html')),
+				fs.readFile(path.join(PUBLIC_DIR, 'app.js')),
+				fs.readFile(path.join(PUBLIC_DIR, 'app.css')),
+			]),
+		),
+	)
+	.digest('hex')
+	.slice(0, 10)
 const STATE_DIR = path.join(HOME, '.ai-whisperer', 'state')
+const PICTURE_DIR = path.join(HOME, '.ai-whisperer', 'pictures')
 const PROMPT_DIR = path.join(HOME, '.ai-whisperer', 'prompts')
 const CONF_DIR = path.join(HOME, '.config', 'ai-whisperer')
 const PUSH_SUBJECT = process.env.BOARD_PUSH_SUBJECT || 'mailto:ai-whisperer@users.noreply.github.com'
@@ -178,7 +196,7 @@ async function loadPrefs() {
 		snoozed: prefs.snoozed || {},
 		notify: { needsYou: true, done: true, ...prefs.notify },
 		lastFolder: prefs.lastFolder || null,
-		lastHarness: prefs.lastHarness === 'agy' ? 'agy' : 'claude',
+		lastHarness: ['agy', 'codex'].includes(prefs.lastHarness) ? prefs.lastHarness : 'claude',
 		voiceio: prefs.voiceio || null,
 		peers: Array.isArray(prefs.peers) ? prefs.peers : [],
 	}
@@ -348,7 +366,7 @@ async function tmux(...args) {
 	return stdout
 }
 
-const PANE_FIELDS = ['pane_id', 'session_name', 'window_index', 'pane_current_path', 'pane_current_command', 'pane_width', 'window_activity', 'session_created', 'pane_title']
+const PANE_FIELDS = ['pane_id', 'session_name', 'window_index', 'pane_current_path', 'pane_current_command', 'pane_width', 'window_activity', 'session_created', 'pane_title', 'pane_tty']
 // tmux 3.8+ on macOS replaces control/non-ASCII chars (including \t) with '_' when LANG/LC_ALL is unset (C locale).
 // Use a pure printable ASCII delimiter so parsing works across every OS, locale, and tmux version.
 const PANE_ASCII_SEP = '::BOARDSEP::'
@@ -363,7 +381,8 @@ async function listPanes() {
 			.map((line) => {
 				const parts = line.split(PANE_ASCII_SEP)
 				const [id, session, window, cwd = HOME, command = '', width = '80', activity = '0', created = '0', title = ''] = parts
-				return { id, session, window, cwd: cwd || HOME, command, width: Number(width) || 80, activity: Number(activity) * 1000, created: Number(created) * 1000, title }
+				const tty = parts.at(-1)
+				return { id, session, window, tty, cwd: cwd || HOME, command, width: Number(width) || 80, activity: Number(activity) * 1000, created: Number(created) * 1000, title }
 			})
 			.filter((p) => p.id && p.session)
 	} catch {
@@ -411,7 +430,8 @@ function statusOf(pane, hook) {
 	const tool = field(hook.raw, 'tool_name')
 	if (!tool) return { status: 'working', note: 'Thinking' }
 	const detail = TOOL_DETAIL.map((key) => field(hook.raw, key)).find(Boolean)
-	return { status: 'working', note: detail ? `${tool}: ${detail.split('\n')[0].slice(0, 160)}` : tool }
+	const note = detail ? `${tool}: ${detail.split('\n')[0].slice(0, 160)}` : tool
+	return { status: 'working', note: event === 'PostToolUse' ? `Last tool · ${note}` : note }
 }
 
 const branchCache = new Map()
@@ -501,7 +521,7 @@ function projectOf(cwd) {
 // Claude Code / agy put a short task summary in the terminal title, behind a spinner glyph.
 function cleanTitle(title) {
 	const text = (title || '').replace(/^[^\p{L}\p{N}]+/u, '').trim()
-	if (!text || text === os.hostname() || /^(?:claude(?: code)?|agy|antigravity)$/i.test(text)) return null
+	if (!text || text === os.hostname() || /^(?:claude(?: code)?|agy|antigravity|codex)$/i.test(text)) return null
 	return text
 }
 
@@ -567,9 +587,16 @@ async function readPaneStateFiles(pane) {
 function detectHarness(pane, files) {
 	if (SHELLS.has(pane.command)) return 'shell'
 	const launch = launched.get(pane.id)
+	if (pane.command === 'codex' || (launch?.harness === 'codex' && /^(node|codex[-.].*)$/.test(pane.command))) return 'codex'
 	if (isAgyPane(pane, files.agyStateFile, files.agyHookFile, launch)) return 'agy'
-	if (files.hook || pane.command === 'claude' || /^\d+\.\d+/.test(pane.command) || launch?.harness === 'claude' || launch) return 'claude'
+	if (files.hook || pane.command === 'claude' || /^\d+\.\d+/.test(pane.command) || (launch && (!launch.harness || launch.harness === 'claude'))) return 'claude'
 	return 'shell'
+}
+
+// A content-based marker survives restarts and ignores status or tool-only updates.
+function replyId(t) {
+	const reply = t?.items.findLast((item) => item.kind === 'assistant')
+	return reply ? crypto.createHash('sha256').update(JSON.stringify([reply.at, reply.n, reply.text])).digest('hex').slice(0, 20) : null
 }
 
 async function sessions() {
@@ -588,8 +615,11 @@ async function sessions() {
 			const agyPromptData = harness === 'agy' ? safeJson(files.agyPromptFile?.raw) : null
 			const tx = nonShell ? await transcriptState(pane, { harness, files, agyStateData, agyHookData }).catch(() => ({ file: null, t: null })) : { file: null, t: null }
 
-			let { status, note } =
-				harness === 'agy' ? agyStatusOf(pane, files.agyStateFile, files.agyHookFile, launched.get(pane.id)) : statusOf(pane, files.hook)
+			let { status, note } = harness === 'codex'
+				? codexStatus(await tmux('capture-pane', '-p', '-J', '-t', pane.id).catch(() => ''))
+				: harness === 'agy'
+					? agyStatusOf(pane, files.agyStateFile, files.agyHookFile, launched.get(pane.id))
+					: statusOf(pane, files.hook)
 
 			// Detect expired Claude login instead of leaving the card stuck on "working: Thinking".
 			if (harness === 'claude' && ((status === 'working' && note === 'Thinking') || status === 'running')) {
@@ -602,7 +632,12 @@ async function sessions() {
 				} catch {}
 			}
 
-			const subagents = harness === 'claude' ? await subagentsOf(pane, tx.file).catch(() => []) : []
+			const subagents =
+				harness === 'claude'
+					? await subagentsOf(pane, tx.file).catch(() => [])
+					: harness === 'agy'
+						? (await agySubagentsOf(pane, agyStateData, tx.file).catch(() => [])).map(({ _brief, ...pub }) => pub)
+						: []
 			const activeSubagents = subagents.filter((a) => a.status === 'running').length
 
 			const snoozedUntil = prefs.snoozed[pane.session] > Date.now() ? prefs.snoozed[pane.session] : null
@@ -610,13 +645,19 @@ async function sessions() {
 			const pr = root && branch && branch !== 'HEAD' ? (prsByRoot.get(root) || []).find((p) => p.headRefName === branch) || null : null
 
 			let mState = { model: null, modelId: null, effort: null, pendingSwitch: null }
-			if (harness === 'agy') {
+			if (harness === 'codex') {
+				mState = codexModelState(pane, tx.t)
+				const active = tx.t?.items.at(-1)
+				if (status === 'working' && active?.kind === 'tool' && active.status === 'running') {
+					note = [active.name, active.summary].filter(Boolean).join(': ')
+				}
+			} else if (harness === 'agy') {
 				mState = agyModelStateSync(pane, agyStateData, tx.t, agyCatalog, launched.get(pane.id), pendingSwitch.get(pane.id))
 			} else if (harness === 'claude') {
 				mState = modelStateSync(pane, tx.t, defaults)
 			}
 
-			const contextPct =
+			const contextPct = harness === 'codex' ? tx.t?.contextPct ?? null :
 				harness === 'agy' && typeof agyStateData?.context_window?.used_percentage === 'number'
 					? Math.round(agyStateData.context_window.used_percentage)
 					: null
@@ -626,7 +667,7 @@ async function sessions() {
 					: null
 			const title =
 				harness === 'agy' ? (agyStateData?.conversation_title || '').trim() || cleanTitle(pane.title) : cleanTitle(pane.title)
-			const lastPrompt =
+			const lastPrompt = harness === 'codex' ? tx.t?.lastPrompt || null :
 				harness === 'agy'
 					? String(agyPromptData?.lastUserInput || agyHookData?.lastUserInput || '').trim().slice(0, 300) || null
 					: files.promptHook
@@ -636,6 +677,9 @@ async function sessions() {
 			return {
 				id: pane.id,
 				session: pane.session,
+				created: pane.created,
+				replyId: replyId(tx.t),
+				threadId: harness === 'codex' ? tx.t?.threadId : undefined,
 				window: pane.window,
 				command: pane.command,
 				harness,
@@ -651,7 +695,7 @@ async function sessions() {
 				changedAt: Math.max(files.agyStateFile?.at || 0, files.agyHookFile?.at || 0, files.hook?.at || 0, pane.activity),
 				pinned: Boolean(prefs.pinned[pane.session]),
 				snoozedUntil,
-				prompt: status === 'needs-you' ? await readPrompt(pane.id, harness, agyStateData, agyHookData) : null,
+				prompt: status === 'needs-you' && harness !== 'codex' ? await readPrompt(pane.id, harness, agyStateData, agyHookData) : null,
 				model: mState.model,
 				modelId: mState.modelId || null,
 				effort: mState.effort,
@@ -1116,9 +1160,16 @@ function modelStateSync(pane, t, defaults) {
 	}
 }
 
+function codexModelState(pane, t) {
+	const start = launched.get(pane.id)
+	const model = t?.model || start?.model || null
+	return { model, modelId: model, effort: t?.effort || start?.effort || null, pendingSwitch: null }
+}
+
 async function modelState(pane, t) {
 	const files = await readPaneStateFiles(pane)
 	const harness = detectHarness(pane, files)
+	if (harness === 'codex') return codexModelState(pane, t)
 	if (harness === 'agy') {
 		const agyCatalog = await getAgyCatalog()
 		return agyModelStateSync(pane, safeJson(files.agyStateFile?.raw), t, agyCatalog, launched.get(pane.id), pendingSwitch.get(pane.id))
@@ -1263,14 +1314,22 @@ async function applyAgySwitch(paneId, { model, effort }) {
 	return { confirmed: warnings.length === 0, warning: warnings.join(' ') || null }
 }
 
-async function newSession({ harness = 'claude', name, folder, prompt, mode = 'auto', resume, cols, model, effort }) {
+async function newSession({ harness = 'claude', name, folder, prompt, mode = 'auto', resume, resumeId, cols, model, effort }, picturePaths = []) {
 	const prefs = await loadPrefs()
-	if (harness !== 'claude' && harness !== 'agy') throw new Error('Pick Claude or Gemini.')
+	if (!['claude', 'agy', 'codex'].includes(harness)) throw new Error('Pick Claude, Gemini or Codex.')
 	name = (name || '').trim() || autoName(prompt)
 	folder = folder || prefs.lastFolder || WORK_ROOT
 	if (!NAME_RE.test(name)) throw new Error('Name: use 1 to 30 lowercase letters, digits or dashes.')
 	if (!(await folders()).includes(folder)) throw new Error('Pick a folder from the list.')
-	if (harness === 'agy') {
+	let command
+	if (harness === 'codex') {
+		const { bin, info } = await codexInfo(true)
+		if (resumeId && (await sessions()).some((s) => s.threadId === resumeId)) throw new Error('That Codex conversation is already open.')
+		if (resumeId && !(await codexThreads(folder)).some((t) => t.id === resumeId)) throw new Error('That Codex thread is no longer available in this folder.')
+		const args = codexArgs(info, { mode, model, effort, resume, resumeId })
+		for (const file of picturePaths) args.push('--image', file)
+		command = [bin, ...args].map(shellQuote).join(' ')
+	} else if (harness === 'agy') {
 		if (mode === 'acceptEdits') mode = 'accept-edits'
 		if (!AGY_MODES.has(mode)) throw new Error('Pick a permission mode from the list.')
 		if (model && !AGY_MODEL_RE.test(model)) throw new Error('Pick a valid Gemini/Antigravity model.')
@@ -1288,30 +1347,23 @@ async function newSession({ harness = 'claude', name, folder, prompt, mode = 'au
 	if (exists) throw new Error(`A session named ${name} already exists.`)
 	const width = Math.min(Math.max(Number(cols) || 60, 40), 250)
 	// The prompt goes through a file, so no user text is ever parsed by the shell.
-	let command
 	if (harness === 'agy') {
 		command = 'agy'
 		if (mode && mode !== 'default') command += ` --mode ${mode}`
-		if (model) command += ` --model ${model}`
-		if (effort) command += ` --effort ${effort}`
-		if (resume) command += ' --continue'
-		if (prompt) {
-			await fs.mkdir(PROMPT_DIR, { recursive: true, mode: 0o700 })
-			const file = path.join(PROMPT_DIR, `${name}-${Date.now()}.txt`)
-			await fs.writeFile(file, prompt, { mode: 0o600 })
-			command = `p="$(cat '${file}')"; rm -f '${file}'; ${command} -i "$p"`
-		}
-	} else {
+	} else if (harness === 'claude') {
 		command = `claude --permission-mode ${mode}`
+	}
+	if (harness !== 'codex') {
 		if (model) command += ` --model ${model}`
 		if (effort) command += ` --effort ${effort}`
 		if (resume) command += ' --continue'
-		if (prompt) {
-			await fs.mkdir(PROMPT_DIR, { recursive: true, mode: 0o700 })
-			const file = path.join(PROMPT_DIR, `${name}-${Date.now()}.txt`)
-			await fs.writeFile(file, prompt, { mode: 0o600 })
-			command = `p="$(cat '${file}')"; rm -f '${file}'; ${command} "$p"`
-		}
+	}
+	if (prompt) {
+		await fs.mkdir(PROMPT_DIR, { recursive: true, mode: 0o700 })
+		const file = path.join(PROMPT_DIR, `${name}-${Date.now()}.txt`)
+		await fs.writeFile(file, prompt, { mode: 0o600 })
+		const flag = harness === 'agy' ? ' -i' : harness === 'codex' ? ' --' : ''
+		command = `p="$(cat ${shellQuote(file)})"; rm -f ${shellQuote(file)}; ${command}${flag} "$p"`
 	}
 	await tmux('new-session', '-d', '-s', name, '-x', String(width), '-y', '50', '-c', folder)
 	await tmux('send-keys', '-t', `=${name}:`, '-l', command)
@@ -1324,6 +1376,21 @@ async function newSession({ harness = 'claude', name, folder, prompt, mode = 'au
 }
 
 // ---------- cross-machine session handoff
+
+async function checkoutInfo(cwd) {
+	const git = async (...args) => (await run('git', ['-C', cwd, ...args], { timeout: 3000 })).stdout.trim()
+	const status = await gitSyncStatus(cwd)
+	const { isRepo, dirtyCount, unpushedCount, hasUpstream } = status
+	const [origin, head, branch] = await Promise.all([
+		git('remote', 'get-url', 'origin').catch(() => ''),
+		git('rev-parse', '--verify', 'HEAD').catch(() => ''),
+		git('rev-parse', '--abbrev-ref', 'HEAD').catch(() => ''),
+	])
+	// Compare SSH and HTTPS remote identities without exposing remote URLs.
+	const normalized = origin.replace(/^[a-z]+:\/\//i, '').replace(/^[^/]*@/, '').replace(':', '/').replace(/\.git\/?$/, '')
+	const repo = normalized ? crypto.createHash('sha256').update(normalized).digest('hex') : null
+	return { isRepo, repo, head, branch, dirtyCount, unpushedCount, hasUpstream }
+}
 
 async function gitSyncStatus(cwd) {
 	const info = { isRepo: false, dirtyCount: 0, dirtyFiles: [], unpushedCount: null, hasUpstream: false, recentCommits: [] }
@@ -1471,7 +1538,7 @@ async function buildHandoff(paneId, mode = 'ai') {
 		} catch {}
 	}
 	const digest = buildConversationDigest(t?.items, fallbackScreen)
-	const mState =
+	const mState = harness === 'codex' ? codexModelState(pane, t) :
 		harness === 'agy'
 			? agyModelStateSync(pane, agyStateData, t, agyCatalog, launched.get(pane.id), pendingSwitch.get(pane.id))
 			: modelStateSync(pane, t, defaults)
@@ -1523,7 +1590,7 @@ async function buildHandoff(paneId, mode = 'ai') {
 		fallbackReason,
 		brief,
 		suggestedName,
-		model: harness === 'agy' ? mState.modelId || '' : modelFamily(mState.model) || '',
+		model: harness !== 'claude' ? mState.modelId || '' : modelFamily(mState.model) || '',
 		effort: EFFORTS.has(mState.effort) ? mState.effort : '',
 	}
 }
@@ -1648,7 +1715,15 @@ function addRecord(t, line) {
 	}
 }
 
-async function readTranscript(file, format = 'claude') {
+// State refresh and an open chat can request the same bytes concurrently.
+const reading = new Map()
+function readTranscript(file, format = 'claude') {
+	const key = format + ':' + file
+	if (!reading.has(key)) reading.set(key, readTranscriptBytes(file, format).finally(() => reading.delete(key)))
+	return reading.get(key)
+}
+
+async function readTranscriptBytes(file, format) {
 	const stat = await fs.stat(file)
 	const isAgy = format === 'agy' || isAllowedAgyTranscriptPath(file)
 	let t = transcripts.get(file)
@@ -1668,7 +1743,8 @@ async function readTranscript(file, format = 'claude') {
 			t.rest = end < 0 ? data : data.subarray(end + 1)
 			if (end >= 0) {
 				for (const line of data.subarray(0, end).toString('utf8').split('\n')) {
-					if (isAgy) addAgyRecord(t, line, MAX_ITEMS)
+					if (format === 'codex') addCodexRecord(t, line, MAX_ITEMS, file)
+					else if (isAgy) addAgyRecord(t, line, MAX_ITEMS)
 					else addRecord(t, line)
 				}
 			}
@@ -1683,6 +1759,10 @@ async function readTranscript(file, format = 'claude') {
 // Claude & agy create the transcript at the first message, so a fresh session has a path but no file yet.
 async function transcriptState(pane, preloaded = null) {
 	const found = await transcriptOf(pane, preloaded)
+	if (found?.format === 'codex') {
+		const t = found.file ? await readTranscript(found.file, 'codex').catch(() => null) : null
+		return { ...found, t: t?.codexSession ? t : null }
+	}
 	if (!found?.file) return { file: null, t: null }
 	try {
 		return { file: found.file, t: await readTranscript(found.file, found.format) }
@@ -1695,6 +1775,7 @@ async function transcriptState(pane, preloaded = null) {
 async function transcriptOf(pane, preloaded = null) {
 	const files = preloaded?.files || (await readPaneStateFiles(pane))
 	const harness = preloaded?.harness || detectHarness(pane, files)
+	if (harness === 'codex') return { file: await codexTranscript(pane.tty), format: 'codex' }
 	if (harness === 'agy') {
 		const agyStateData = preloaded?.agyStateData ?? safeJson(files.agyStateFile?.raw)
 		const agyHookData = preloaded?.agyHookData ?? safeJson(files.agyHookFile?.raw)
@@ -1954,12 +2035,12 @@ async function resolveSubagentTranscript(pane, agentId) {
 
 let whisperQueue = Promise.resolve()
 
-async function readRaw(req, max) {
+async function readRaw(req, max, message = 'The recording is too long. Keep it under a minute.') {
 	const chunks = []
 	let size = 0
 	for await (const chunk of req) {
 		size += chunk.length
-		if (size > max) throw new Error('The recording is too long. Keep it under a minute.')
+		if (size > max) throw Object.assign(new Error(message), { status: 413 })
 		chunks.push(chunk)
 	}
 	return Buffer.concat(chunks)
@@ -2109,7 +2190,7 @@ async function transcribe(audio, contentType, lang) {
 // ---------- state builder & SSE realtime broadcast
 
 async function buildState(prefetchedSessions = null) {
-	const [list, machine, dirs, prefs, subs, defaults, whisperOk, cron, claudeBin, agyBin, agyCatalog, agyUsage] = await Promise.all([
+	const [list, machine, dirs, prefs, subs, defaults, whisperOk, cron, claudeBin, agyBin, agyCatalog, agyUsage, codex] = await Promise.all([
 		prefetchedSessions ? Promise.resolve(prefetchedSessions) : sessions(),
 		health(),
 		folders(),
@@ -2122,10 +2203,12 @@ async function buildState(prefetchedSessions = null) {
 		findBinary('agy'),
 		getAgyCatalog(),
 		getAgyUsage({ stateDir: STATE_DIR }),
+		codexInfo(),
 	])
 	const defaultModel = { model: modelLabel(defaults.model) || 'Default', effort: effortFor(defaults, defaults.model) || 'default' }
 	const vio = voiceioConfig(prefs)
 	const harnesses = {
+		codex: codex.info,
 		claude: {
 			installed: Boolean(claudeBin),
 			label: 'Claude Code',
@@ -2147,11 +2230,13 @@ async function buildState(prefetchedSessions = null) {
 		},
 	}
 	return {
+		buildId: BUILD_ID,
 		node: {
 			name: NODE_NAME,
 			role: NODE_ROLE,
 			host: os.hostname(),
 			hasWhisper: whisperOk,
+			hasPictures: true,
 			hasVoiceio: Boolean(vio?.url),
 			hasJobs: cron.jobs.length > 0,
 		},
@@ -2222,12 +2307,14 @@ async function loadSubscriptions() {
 async function notify(payload) {
 	const subscriptions = await loadSubscriptions()
 	if (!subscriptions.length) return { sent: 0 }
-	const body = JSON.stringify({ node: NODE_NAME, ...payload })
 	const gone = new Set()
 	let sent = 0
 	await Promise.all(
 		subscriptions.map(async (subscription) => {
 			try {
+				const nodeId = subscription.nodeId || null
+				const url = nodeId && payload.pane ? './#p=' + encodeURIComponent(nodeId + ':' + payload.pane) : './'
+				const body = JSON.stringify({ node: NODE_NAME, ...payload, nodeId, url, answer: nodeId === 'primary' ? payload.answer : null })
 				const { status } = await sendPush(subscription, body, VAPID, { subject: PUSH_SUBJECT, ttl: 3600, topic: payload.tag?.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 32) })
 				if (status === 404 || status === 410) gone.add(subscription.endpoint)
 				else if (status >= 200 && status < 300) sent++
@@ -2253,11 +2340,11 @@ async function watch() {
 		seen.set(s.id, { status: s.status, since: prev?.status === s.status ? prev.since : Date.now(), fingerprint })
 		if (!watching || !prev || s.snoozedUntil) continue
 		const name = s.window === '0' ? s.session : `${s.session}:${s.window}`
-		const base = { tag: `pane-${NODE_NAME}-${s.id}`, pane: s.id, node: NODE_NAME, url: `./#p=${encodeURIComponent(s.id)}`, badge: needs }
+		const base = { tag: `pane-${NODE_NAME}-${s.id}`, pane: s.id, node: NODE_NAME, badge: needs }
 		if (s.status === 'needs-you' && (prev.status !== 'needs-you' || prev.fingerprint !== fingerprint) && prefs.notify.needsYou) {
 			const p = s.prompt
 			const body = p ? [p.question, ...p.context.slice(-2)].filter(Boolean).join('\n') : s.note
-			const first = p?.options?.[0]
+			const first = p?.kind === 'confirm' && p.options.length === 2 ? p.options.find((o) => o.key === 'y' && /^allow$/i.test(o.label)) : null
 			await notify({ ...base, kind: 'needs-you', title: pushTitle(`${name} needs you`), body, fingerprint, answer: first ? { key: first.key, label: first.label.slice(0, 30) } : null })
 		} else if (s.status === 'done' && prev.status === 'working' && Date.now() - prev.since >= 20_000 && prefs.notify.done) {
 			await notify({ ...base, kind: 'done', title: pushTitle(`${name} finished`), body: s.title || s.lastPrompt || 'Waiting for your next prompt' })
@@ -2326,13 +2413,21 @@ function reply(req, res, status, body, headers = {}) {
 	res.end(JSON.stringify(body))
 }
 
-async function readBody(req) {
-	let data = ''
-	for await (const chunk of req) {
-		data += chunk
-		if (data.length > 200_000) throw new Error('Request too large.')
+async function readBody(req, allowPictures = false) {
+	const limit = 200_000
+	const raw = await readRaw(req, allowPictures ? 12 * 1024 * 1024 : limit, 'Request too large.')
+	if (!raw.length) return {}
+	let body
+	try {
+		body = JSON.parse(raw.toString('utf8'))
+	} catch {
+		throw Object.assign(new Error('Invalid JSON.'), { status: 400 })
 	}
-	return data ? JSON.parse(data) : {}
+	if (raw.length > limit) {
+		const { pictures, ...fields } = body
+		if (!Array.isArray(pictures) || Buffer.byteLength(JSON.stringify(fields)) > limit) throw new Error('Request too large.')
+	}
+	return body
 }
 
 async function paneOf(id) {
@@ -2343,10 +2438,18 @@ async function paneOf(id) {
 
 async function serveStatic(res, name) {
 	const [file, type] = STATIC[name]
-	const body = await fs.readFile(path.join(PUBLIC_DIR, file))
+	let body = await fs.readFile(path.join(PUBLIC_DIR, file))
+	if (file === 'index.html') {
+		const html = body
+			.toString('utf8')
+			.replace('<head>', `<head>\n<meta name="deck-build" content="${BUILD_ID}">`)
+			.replace('href="app.css"', `href="app.css?v=${BUILD_ID}"`)
+			.replace('src="app.js"', `src="app.js?v=${BUILD_ID}"`)
+		body = Buffer.from(html, 'utf8')
+	}
 	res.writeHead(200, {
 		'content-type': type,
-		'cache-control': type.startsWith('image/') ? 'max-age=86400' : 'no-cache',
+		'cache-control': file === 'index.html' ? 'no-store' : type.startsWith('image/') ? 'max-age=86400' : 'no-cache',
 		'x-frame-options': 'DENY',
 		'referrer-policy': 'no-referrer',
 		...(name === 'sw.js' ? { 'service-worker-allowed': './' } : {}),
@@ -2358,6 +2461,11 @@ const BROADCAST_AFTER = new Set(['POST new', 'POST send', 'POST run-bang', 'POST
 
 const routes = {
 	'GET state': async () => buildState(),
+	'GET codex-threads': async (_body, url) => {
+		const folder = url.searchParams.get('folder')
+		if (!(await folders()).includes(folder)) throw new Error('Pick a folder from the list.')
+		return { threads: await codexThreads(folder) }
+	},
 	'GET usage': async (_body, url) => {
 		const force = url.searchParams.get('refresh') === '1'
 		const agy = await getAgyUsage({ stateDir: STATE_DIR, force, awaitFetch: true })
@@ -2394,18 +2502,60 @@ const routes = {
 	},
 	'GET chat': async (_body, url) => {
 		const pane = await paneOf(url.searchParams.get('id'))
-		const { file, t } = await transcriptState(pane)
+		const { file, t, format } = await transcriptState(pane)
 		const model = await modelState(pane, t)
+		if (format === 'codex') {
+			const screen = await tmux('capture-pane', '-p', '-J', '-t', pane.id)
+			const items = t?.items.slice(-200) || []
+			return { available: true, version: t?.version || 0, replyId: replyId(t), items, ...codexScreenChat(screen, items.length > 0), ...model }
+		}
 		if (!file) return { available: false, ...model }
 		if (!t) return { available: true, version: 'new', title: null, items: [], ...model }
-		return { available: true, version: `${file}:${t.version}`, title: t.title, items: t.items.slice(-200), ...model }
+		return { available: true, version: `${file}:${t.version}`, replyId: replyId(t), title: t.title, items: t.items.slice(-200), ...model }
 	},
 	'GET subagent': async (_body, url) => {
 		const paneId = url.searchParams.get('pane')
 		const agentId = String(url.searchParams.get('id') || '').replace(/^agent-/, '')
 		if (!AGENT_ID_RE.test(agentId)) throw Object.assign(new Error('Invalid subagent id.'), { status: 400 })
 		const pane = await paneOf(paneId)
-		const found = await transcriptOf(pane)
+		const files = await readPaneStateFiles(pane)
+		const harness = detectHarness(pane, files)
+		if (harness === 'agy') {
+			const agyStateData = safeJson(files.agyStateFile?.raw)
+			const agyHookData = safeJson(files.agyHookFile?.raw)
+			const found = await transcriptOf(pane, { harness, files, agyStateData, agyHookData })
+			const list = await agySubagentsOf(pane, agyStateData, found?.file)
+			const info = list.find((a) => a.id === agentId)
+			const subFile = resolveAgySubagentTranscript(agentId)
+			let hasFile = false
+			if (subFile) {
+				try {
+					await fs.access(subFile)
+					hasFile = true
+				} catch {}
+			}
+			if (!info && !hasFile) throw Object.assign(new Error('Subagent not found.'), { status: 404 })
+			const { _brief, ...pubInfo } = info || { id: agentId, description: `Agent ${agentId.slice(0, 7)}`, status: 'done', note: '' }
+			if (!hasFile) {
+				return {
+					available: false,
+					...pubInfo,
+					version: 'brief',
+					items: _brief ? [{ kind: 'user', text: _brief }] : [],
+					toolCount: 0,
+				}
+			}
+			const t = await readTranscript(subFile, 'agy')
+			const toolCount = t.items.filter((i) => i.kind === 'tool').length
+			return {
+				available: true,
+				...pubInfo,
+				version: `${subFile}:${t.version}`,
+				items: t.items.slice(-200),
+				toolCount,
+			}
+		}
+		const found = await transcriptOf(pane, { harness, files })
 		const list = await subagentsOf(pane, found?.file)
 		const info = list.find((a) => a.id === agentId)
 		const file = await resolveSubagentTranscript(pane, agentId)
@@ -2434,6 +2584,7 @@ const routes = {
 		}
 		if (!model && !effort) throw new Error('Pick a model or an effort level.')
 		const s = (await sessions()).find((x) => x.id === pane)
+		if (s?.harness === 'codex') throw new Error('Use /model in the Codex terminal.')
 		const isAgy = s?.harness === 'agy'
 		const isClaudeCmd = paneInfo.command === 'claude' || /^\d+\.\d+/.test(paneInfo.command) || launched.has(pane)
 		if (!s || s.status === 'shell' || (s.status === 'running' && !isClaudeCmd && !isAgy)) {
@@ -2462,10 +2613,33 @@ const routes = {
 		const { t } = await transcriptState(paneInfo).catch(() => ({ t: null }))
 		return { applied: false, ...(await modelState(paneInfo, t)) }
 	},
-	'POST new': async (body) => newSession(body),
-	'POST send': async ({ pane, text }) => {
-		await paneOf(pane)
-		await enqueuePane(pane, () => sendText(pane, String(text || '')))
+	'POST new': async ({ pictures, handoffRole, ...fields }) => {
+		if (handoffRole === 'ops' && NODE_ROLE === 'prs') throw new Error('Operations handoffs to a sandbox are disabled.')
+		if (!pictures) return newSession(fields)
+		const name = fields.name?.trim() || autoName(fields.prompt)
+		return withPictures(PICTURE_DIR, pictures, fields.prompt || '', (prompt, paths) => {
+			if (fields.harness === 'codex') return newSession({ ...fields, name, prompt: fields.prompt?.trim() || 'Inspect the attached pictures.' }, paths)
+			return newSession({ ...fields, name, prompt })
+		})
+	},
+	'POST send': async ({ pane, text, pictures }) => {
+		return enqueuePane(pane, async () => {
+			if (!pictures && !String(text || '').trim()) throw new Error('Use Keys to send Enter.')
+			// Recheck the selected pane inside its queue, immediately before pasting.
+			const current = await paneOf(pane)
+			const files = await readPaneStateFiles(current)
+			const harness = detectHarness(current, files)
+			const state = harness === 'codex' ? codexStatus(await tmux('capture-pane', '-p', '-J', '-t', pane)) :
+				harness === 'agy' ? agyStatusOf(current, files.agyStateFile, files.agyHookFile, launched.get(pane)) :
+				statusOf(current, files.hook)
+			if (state.status === 'needs-you') throw new Error('Answer the open prompt first. Your draft is still here.')
+			if (!pictures) return sendText(pane, String(text))
+			if (!['claude', 'agy', 'codex'].includes(harness)) throw new Error('Pictures need an AI session.')
+			return withPictures(PICTURE_DIR, pictures, text || '', async (prompt) => {
+				await sendText(pane, prompt)
+				return { ok: true, prompt }
+			})
+		})
 	},
 	'POST run-bang': async ({ pane, command, cancel }) => {
 		await paneOf(pane)
@@ -2490,6 +2664,7 @@ const routes = {
 		if (Buffer.byteLength(cmd, 'utf8') > 16 * 1024) throw new Error('Command is too large (max 16 KB).')
 		const s = (await sessions()).find((x) => x.id === pane)
 		if (!s) throw Object.assign(new Error('That session is gone.'), { status: 404 })
+		if (s.harness === 'codex') throw new Error('Use the Codex terminal for commands.')
 		// Only hold server-side while a permission/choice prompt is open so raw keys never hit the dialog.
 		// During working/done/running, send directly to the pane so the CLI queues or runs it immediately.
 		if (s.status === 'needs-you') {
@@ -2535,8 +2710,9 @@ const routes = {
 		await paneOf(pane)
 		await tmux('set-window-option', '-t', pane, 'window-size', 'latest')
 	},
-	'POST kill': async ({ pane }) => {
-		await paneOf(pane)
+	'POST kill': async ({ pane, created, session }) => {
+		const current = await paneOf(pane)
+		if ((created != null && created !== current.created) || (session && session !== current.session)) throw new Error('Session changed. Original kept open.')
 		await tmux('kill-pane', '-t', pane)
 	},
 	'POST rename': async ({ pane, name }) => {
@@ -2550,6 +2726,23 @@ const routes = {
 				delete map[session]
 			}
 		await writeJson('prefs.json', prefs)
+	},
+	'POST handoff-check': async ({ folder, pane, created }) => {
+		if (pane) {
+			const current = await paneOf(pane)
+			if (current.created !== created) throw new Error('Source session changed. Reopen the handoff.')
+			folder = current.cwd
+		} else if (!(await folders()).includes(folder)) throw new Error('Pick a destination folder.')
+		return { role: NODE_ROLE, git: await checkoutInfo(folder) }
+	},
+	'POST handoff-ready': async ({ pane, name, harness }) => {
+		const current = await paneOf(pane)
+		if (current.session !== name || SHELLS.has(current.command)) return { ready: false }
+		const files = await readPaneStateFiles(current)
+		const actual = detectHarness(current, files)
+		const evidence = harness === 'codex' ? await codexTranscript(current.tty) :
+			harness === 'agy' ? files.agyHookFile || files.agyStateFile : files.hook
+		return { ready: actual === harness && Boolean(evidence) }
 	},
 	'POST handoff': async ({ pane, mode = 'ai' }) => buildHandoff(pane, mode),
 	'POST pin': async ({ session, pinned }) => {
@@ -2596,11 +2789,11 @@ const routes = {
 		return probeVoiceio(url, token)
 	},
 	'GET push/key': async () => ({ publicKey: VAPID.publicKey }),
-	'POST push/subscribe': async ({ subscription }) => {
+	'POST push/subscribe': async ({ subscription, nodeId }) => {
 		if (!/^https:\/\//.test(subscription?.endpoint || '') || !subscription.keys?.p256dh || !subscription.keys?.auth)
 			throw new Error('That is not a push subscription.')
 		const list = (await loadSubscriptions()).filter((s) => s.endpoint !== subscription.endpoint)
-		list.push({ endpoint: subscription.endpoint, keys: subscription.keys, addedAt: Date.now() })
+		list.push({ endpoint: subscription.endpoint, keys: subscription.keys, nodeId: typeof nodeId === 'string' && /^[a-z0-9-]{1,40}$/.test(nodeId) ? nodeId : null, addedAt: Date.now() })
 		await writeJson('subscriptions.json', list)
 	},
 	'POST push/unsubscribe': async ({ endpoint }) => {
@@ -2674,7 +2867,7 @@ async function handle(req, res) {
 	const key = `${req.method} ${route}`
 	const handler = routes[key]
 	if (!handler) return reply(req, res, 404, { error: 'Not found.' })
-	const result = await handler(req.method === 'POST' ? await readBody(req) : null, url)
+	const result = await handler(req.method === 'POST' ? await readBody(req, route === 'send' || route === 'new') : null, url)
 	if (BROADCAST_AFTER.has(key)) triggerBroadcast()
 	return reply(req, res, 200, result || { ok: true })
 }
@@ -2689,3 +2882,9 @@ http
 	.listen(PORT, '127.0.0.1', () => console.log(`ai-whisperer (${NODE_NAME}/${NODE_ROLE}) listening on 127.0.0.1:${PORT}`))
 
 watchLoop()
+
+function cleanPictures() {
+	expirePictures(PICTURE_DIR).catch((error) => console.error('Picture cleanup failed', error.code))
+}
+cleanPictures()
+setInterval(cleanPictures, 60 * 60 * 1000).unref()

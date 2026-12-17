@@ -561,7 +561,7 @@ export function agyStatusOf(pane, agyStateFile, agyHookFile, launchedEntry) {
 		if (ev === 'Stop' || ev === 'SessionStart') return { status: 'done', note: ev === 'Stop' ? 'Finished its turn' : 'Ready' }
 		if (ev === 'Notification') return { status: 'needs-you', note: hk.message || 'Needs your answer' }
 		if (ev === 'PreToolUse' || ev === 'PreInvocation' || ev === 'PostToolUse') {
-			return { status: 'working', note: toolNote || 'Thinking' }
+			return { status: 'working', note: ev === 'PreToolUse' && toolNote ? toolNote : 'Thinking' }
 		}
 	}
 
@@ -729,4 +729,238 @@ export function parseAgyPrompt(screen, agyStateData, agyHookData, parseNumberedP
 		.digest('hex')
 		.slice(0, 12)
 	return { kind: 'confirm', question, context, options, fingerprint }
+}
+
+// ---------- Subagent discovery & live activity for agy
+
+const agyParentSubagentCache = new Map()
+const agySubagentTailCache = new Map()
+
+function unquoteAgyArg(val) {
+	if (typeof val !== 'string') return ''
+	const trimmed = val.trim()
+	if (trimmed.startsWith('"') && trimmed.endsWith('"')) {
+		try {
+			const parsed = JSON.parse(trimmed)
+			if (typeof parsed === 'string') return parsed
+		} catch {}
+	}
+	return trimmed
+}
+
+function summarizeRolePrompt(rawRole, fallbackName) {
+	const text = String(rawRole || '')
+		.replace(/\r\n/g, '\n')
+		.trim()
+	if (!text) return fallbackName || 'Subagent'
+	// Prefer a clear scope/title line if present, else the first non-empty line stripped of markdown.
+	const lines = text
+		.split('\n')
+		.map((l) => l.replace(/^[#>*\-\s]+/, '').replace(/\*\*/g, '').replace(/`/g, '').trim())
+		.filter(Boolean)
+	const scopeLine = lines.find((l) => /^Your scope[:\s]/i.test(l))
+	const pick = (scopeLine ? scopeLine.replace(/^Your scope[:\s]+/i, '') : lines[0]) || fallbackName || 'Subagent'
+	return pick.length > 72 ? `${pick.slice(0, 71)}…` : pick
+}
+
+function shortAgySubagentModel(raw) {
+	if (!raw) return null
+	return String(raw)
+		.replace(/^Gemini\s+[\d.]+\s+/i, '')
+		.trim()
+}
+
+async function parseAgyParentSubagentIndex(txFile) {
+	if (!txFile) return { calls: [], byConvId: new Map() }
+	let stat
+	try {
+		stat = await fs.stat(txFile)
+	} catch {
+		return { calls: [], byConvId: new Map() }
+	}
+	const hit = agyParentSubagentCache.get(txFile)
+	if (hit && hit.mtimeMs === stat.mtimeMs && hit.size === stat.size) return hit
+	const calls = []
+	const byConvId = new Map()
+	try {
+		const raw = await fs.readFile(txFile, 'utf8')
+		const pendingCalls = []
+		for (const line of raw.split('\n')) {
+			if (!line || (!line.includes('invoke_subagent') && !line.includes('conversationId'))) continue
+			const rec = safeJson(line)
+			if (!rec) continue
+			const createdAt = rec.created_at ? Date.parse(rec.created_at) : null
+			if (rec.type === 'PLANNER_RESPONSE' && Array.isArray(rec.tool_calls)) {
+				for (const tc of rec.tool_calls) {
+					if (tc?.name !== 'invoke_subagent') continue
+					const role = unquoteAgyArg(tc.args?.Role || tc.args?.role)
+					const typeName = unquoteAgyArg(tc.args?.TypeName || tc.args?.typeName) || 'self'
+					const prompt = unquoteAgyArg(tc.args?.Prompt || tc.args?.prompt)
+					const entry = {
+						role: role || null,
+						typeName,
+						promptHead: prompt.slice(0, 120),
+						createdAt: Number.isFinite(createdAt) ? createdAt : null,
+						conversationId: null,
+					}
+					calls.push(entry)
+					pendingCalls.push(entry)
+				}
+			} else if (rec.type === 'GENERIC' && typeof rec.content === 'string') {
+				const createdMatch = /Created the following subagent:\s*\{[\s\S]*?"conversationId"\s*:\s*"([a-z0-9-]+)"/i.exec(rec.content)
+				if (createdMatch) {
+					const cid = createdMatch[1]
+					const target = pendingCalls.shift()
+					if (target) {
+						target.conversationId = cid
+						byConvId.set(cid, target)
+					} else {
+						const stub = { role: null, typeName: 'self', promptHead: '', createdAt: Number.isFinite(createdAt) ? createdAt : null, conversationId: cid }
+						calls.push(stub)
+						byConvId.set(cid, stub)
+					}
+				}
+				const listMatch = /You have \d+ active subagent\(s\):\s*(\[[\s\S]*\])/i.exec(rec.content)
+				if (listMatch) {
+					const arr = safeJson(listMatch[1])
+					if (Array.isArray(arr)) {
+						for (const item of arr) {
+							if (!item?.conversationId) continue
+							const cur = byConvId.get(item.conversationId)
+							if (cur) {
+								if (item.role && !cur.role) cur.role = item.role
+								if (item.type && !cur.typeName) cur.typeName = item.type
+							} else {
+								const stub = { role: item.role || null, typeName: item.type || 'self', promptHead: '', createdAt: null, conversationId: item.conversationId }
+								byConvId.set(item.conversationId, stub)
+							}
+						}
+					}
+				}
+			}
+		}
+	} catch {}
+	const entry = { mtimeMs: stat.mtimeMs, size: stat.size, calls, byConvId }
+	agyParentSubagentCache.set(txFile, entry)
+	return entry
+}
+
+async function peekAgySubagentTail(subTxFile) {
+	let stat
+	try {
+		stat = await fs.stat(subTxFile)
+	} catch {
+		return null
+	}
+	const hit = agySubagentTailCache.get(subTxFile)
+	if (hit && hit.mtimeMs === stat.mtimeMs && hit.size === stat.size) return hit
+	let note = null
+	let handle = null
+	try {
+		handle = await fs.open(subTxFile, 'r')
+		if (stat.size > 0) {
+			const tailLen = Math.min(stat.size, 24_576)
+			const buf = Buffer.alloc(tailLen)
+			const { bytesRead } = await handle.read(buf, 0, tailLen, stat.size - tailLen)
+			const lines = buf.toString('utf8', 0, bytesRead).split('\n').reverse()
+			for (const line of lines) {
+				const rec = safeJson(line.trim())
+				if (!rec) continue
+				if (rec.type === 'PLANNER_RESPONSE') {
+					if (Array.isArray(rec.tool_calls) && rec.tool_calls.length) {
+						const lastTc = rec.tool_calls[rec.tool_calls.length - 1]
+						if (lastTc?.name) {
+							const sum = agyToolSummary(lastTc.name, lastTc.args)
+							note = sum ? `${lastTc.name}: ${sum}` : lastTc.name
+							break
+						}
+					}
+					if (typeof rec.content === 'string' && rec.content.trim()) {
+						note = rec.content.trim().split('\n')[0].slice(0, 140)
+						break
+					}
+				}
+			}
+		}
+	} catch {
+		// ignore transient read errors while agy writes
+	} finally {
+		await handle?.close().catch(() => {})
+	}
+	const entry = { mtimeMs: stat.mtimeMs, birthtimeMs: stat.birthtimeMs || stat.ctimeMs || stat.mtimeMs, size: stat.size, note }
+	agySubagentTailCache.set(subTxFile, entry)
+	return entry
+}
+
+export function resolveAgySubagentTranscript(agentId) {
+	const cid = String(agentId || '').trim()
+	if (!/^[a-z0-9-]{8,80}$/i.test(cid)) return null
+	const candidate = path.join(AGY_BRAIN_ROOT, cid, '.system_generated', 'logs', 'transcript.jsonl')
+	return isAllowedAgyTranscriptPath(candidate) ? candidate : null
+}
+
+export async function agySubagentsOf(pane, agyStateData, txFile) {
+	const rawList = Array.isArray(agyStateData?.subagents) ? agyStateData.subagents : []
+	if (!rawList.length) return []
+	const index = await parseAgyParentSubagentIndex(txFile)
+	const usedCalls = new Set()
+
+	const rows = await Promise.all(
+		rawList.map(async (sa, idx) => {
+			const promptText = String(sa?.role || '').trim()
+			const promptPrefix = promptText.slice(0, 80)
+			// Match against invoke_subagent call by prompt prefix, falling back to positional order.
+			let matched = null
+			if (promptPrefix) {
+				matched = index.calls.find((c) => !usedCalls.has(c) && c.promptHead && (promptText.startsWith(c.promptHead.slice(0, 60)) || c.promptHead.startsWith(promptPrefix.slice(0, 60))))
+			}
+			if (!matched && index.calls[idx] && !usedCalls.has(index.calls[idx])) {
+				matched = index.calls[idx]
+			}
+			if (matched) usedCalls.add(matched)
+
+			const cid = matched?.conversationId || null
+			const subTxFile = cid ? resolveAgySubagentTranscript(cid) : null
+			const tail = subTxFile ? await peekAgySubagentTail(subTxFile) : null
+
+			const rawStatus = String(sa?.status || '').toLowerCase()
+			const status = rawStatus === 'running' || rawStatus === 'working' || rawStatus === 'in_progress'
+				? 'running'
+				: rawStatus === 'completed' || rawStatus === 'done'
+					? 'done'
+					: 'stopped'
+
+			const id = cid || `agy-${idx}-${crypto.createHash('sha1').update(`${sa?.name || ''}:${promptText.slice(0, 120)}`).digest('hex').slice(0, 8)}`
+			const description = matched?.role || summarizeRolePrompt(promptText, sa?.name)
+			const startedAt = matched?.createdAt || tail?.birthtimeMs || pane.created
+			const updatedAt = tail?.mtimeMs || startedAt
+			const note =
+				status === 'running'
+					? tail?.note || 'Working…'
+					: tail?.note || (status === 'done' ? 'Completed' : 'Stopped')
+
+			return {
+				id,
+				description,
+				agentType: sa?.name || matched?.typeName || 'subagent',
+				model: shortAgySubagentModel(sa?.model),
+				status,
+				note,
+				parentAgentId: null,
+				spawnDepth: 1,
+				startedAt,
+				updatedAt,
+				hasTranscript: Boolean(tail),
+				_brief: promptText,
+			}
+		}),
+	)
+
+	rows.sort((a, b) => {
+		const ra = a.status === 'running' ? 0 : 1
+		const rb = b.status === 'running' ? 0 : 1
+		if (ra !== rb) return ra - rb
+		return (b.updatedAt || 0) - (a.updatedAt || 0)
+	})
+	return rows.slice(0, 30)
 }

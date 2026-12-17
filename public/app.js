@@ -5,13 +5,11 @@ const $ = (id) => document.getElementById(id)
 const app = $('app')
 
 const ICON = {
-	term: '<svg viewBox="0 0 24 24"><path d="M4 17l6-5-6-5M12 19h8"/></svg>',
 	branch: '<svg viewBox="0 0 24 24"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="8" r="2"/><path d="M6 7v10M18 10c0 5-12 3-12 7"/></svg>',
 	star: '<svg viewBox="0 0 24 24"><path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.9 6.8 19.6l1-5.8-4.3-4.1 5.9-.9z"/></svg>',
 	chevron: '<svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg>',
 }
-const STATE_LABEL = { 'needs-you': 'Needs you', working: 'Working', done: 'Done', running: 'Running', shell: 'Shell' }
-const ORDER = { 'needs-you': 0, working: 1, done: 2, running: 3, shell: 4 }
+const STATE_LABEL = { 'needs-you': 'Needs you', working: 'Working', done: 'Done', running: 'Running', shell: 'Shell', snoozed: 'Snoozed', offline: 'Offline' }
 const KEY_BUTTONS = [['esc', 'Esc'], ['stab', '⇧Tab'], ['up', '↑'], ['down', '↓'], ['enter', '⏎'], ['1', '1'], ['2', '2'], ['3', '3'], ['tab', 'Tab'], ['left', '←'], ['right', '→'], ['ctrlc', '^C']]
 const SLASH_COMMANDS = [
 	['/compact', 'Compact conversation context'],
@@ -63,7 +61,8 @@ const S = {
 	view: 'list',
 	pane: null, // "${nodeId}:${paneId}"
 	paneData: null,
-	group: 'status',
+	group: 'stable',
+	activity: null,
 	filter: 'all',
 	nodeFilter: 'all',
 	query: '',
@@ -89,7 +88,9 @@ const S = {
 	subagentCtx: null,
 	subagentTimer: null,
 }
+const THEMES = { system: 'System', light: 'Light', dark: 'Dark' }
 const settings = loadSettings()
+systemDark.addEventListener('change', () => applyTheme(settings.theme))
 
 // ---------- settings & helpers
 
@@ -100,6 +101,7 @@ function loadSettings() {
 		saved = JSON.parse(localStorage.getItem('board-settings') || '{}')
 	} catch {}
 	const merged = { ...defaults, ...saved }
+	if (!Object.hasOwn(THEMES, merged.theme)) merged.theme = 'system'
 	if (!LANGS.some(([value]) => value === merged.lang)) merged.lang = 'en'
 	return merged
 }
@@ -107,6 +109,54 @@ function saveSettings() {
 	try {
 		localStorage.setItem('board-settings', JSON.stringify(settings))
 	} catch {}
+}
+
+const draftStorageKey = 'board-text-drafts-v1'
+const draftMaxAge = 7 * 24 * 60 * 60 * 1000
+const submissions = new Set()
+let activeDraftIdentity = null
+
+function loadTextDrafts() {
+	try {
+		const saved = JSON.parse(localStorage.getItem(draftStorageKey) || '{}')
+		return new Map(Object.entries(saved).filter(([, record]) =>
+			typeof record?.text === 'string' && Date.now() - record.at < draftMaxAge))
+	} catch {
+		return new Map()
+	}
+}
+const savedTextDrafts = loadTextDrafts()
+
+function persistTextDrafts() {
+	for (const [key, record] of savedTextDrafts) {
+		if (Date.now() - record.at >= draftMaxAge) savedTextDrafts.delete(key)
+	}
+	try {
+		if (savedTextDrafts.size) localStorage.setItem(draftStorageKey, JSON.stringify(Object.fromEntries(savedTextDrafts)))
+		else localStorage.removeItem(draftStorageKey)
+	} catch {}
+}
+
+function paneDraftIdentity(key) {
+	const session = byKey(key)
+	if (!Number.isFinite(session?.created) || session.created <= 0) return null
+	const node = NodeManager.get(session.nodeId)
+	return JSON.stringify([key, node?.url || location.origin, session.created])
+}
+
+function textDraft(id, key = S.pane) {
+	const storedKey = id === 'text' ? paneDraftIdentity(key) : id
+	const record = storedKey ? savedTextDrafts.get(storedKey) : S.drafts.get(key)
+	return record && Date.now() - record.at < draftMaxAge ? record.text : ''
+}
+
+function saveTextDraft(id, text, key = S.pane, storedKey = id === 'text' ? paneDraftIdentity(key) : id) {
+	if (id === 'text' && !key) return
+	const drafts = storedKey ? savedTextDrafts : S.drafts
+	const draftKey = storedKey || key
+	if (text.trim()) drafts.set(draftKey, { text, at: Date.now() })
+	else drafts.delete(draftKey)
+	if (storedKey) persistTextDrafts()
 }
 
 function toast(message) {
@@ -119,9 +169,11 @@ function toast(message) {
 
 const esc = (text) => String(text ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c])
 const label = (s) => (s.window === '0' ? s.session : `${s.session}:${s.window}`)
+const displayTitle = (s) => (s?.title || '').trim() || label(s)
+const PAGE_BUILD_ID = document.querySelector('meta[name="deck-build"]')?.content || ''
 const firstLine = (text) => (text || '').split('\n').find((line) => line.trim()) || ''
 const short = (text, n) => (text.length > n ? `${text.slice(0, n - 1)}…` : text)
-const isNeeds = (s) => s.status === 'needs-you' && !s.snoozedUntil
+const isNeeds = (s) => displayStatus(s) === 'needs-you'
 
 function ago(ms) {
 	if (!ms) return ''
@@ -138,8 +190,14 @@ function setHtml(key, el, html) {
 	el.innerHTML = html
 }
 
+// Keep the same order through tool calls, title changes and turn transitions.
+// Pane IDs increase within a tmux server. Preserve the machine bar's order.
 function ordered(list) {
-	return [...list].sort((a, b) => (isNeeds(b) - isNeeds(a)) || (b.pinned - a.pinned) || ORDER[a.status] - ORDER[b.status] || b.changedAt - a.changedAt)
+	const machines = NodeManager.all().map((n) => n.id)
+	return [...list].sort((a, b) =>
+		Number(!!b.pinned) - Number(!!a.pinned) ||
+		machines.indexOf(a.nodeId) - machines.indexOf(b.nodeId) ||
+		Number(a.id.slice(1)) - Number(b.id.slice(1)))
 }
 
 function parsePaneKey(raw) {
@@ -167,7 +225,17 @@ function closeSheet(sheet) {
 	if (!sheet) return
 	if (sheet.id === 'sheet-confirm') return closeConfirm(false)
 	if (sheet.id === 'sheet-subagent') stopSubagentWatch()
+	if (sheet.id === 'sheet-inbox') requestAnimationFrame(markLatestRead)
+	if (sheet.id === 'sheet-new') {
+		pictureDrafts.delete('new-prompt')
+		renderPictures('new-prompt')
+	}
 	sheet.classList.add('hidden')
+	if (sheet.id === 'sheet-menu') {
+		const menu = sessionMenu
+		sessionMenu = null
+		restoreSessionMenuFocus(menu)
+	}
 }
 
 function isEditable(el) {
@@ -234,7 +302,7 @@ const NodeManager = {
 	},
 
 	get(id) {
-		return this.nodes.get(id || 'primary') || this.nodes.get('primary')
+		return this.nodes.get(id || 'primary')
 	},
 
 	all() {
@@ -246,7 +314,7 @@ const NodeManager = {
 	},
 
 	authed() {
-		return this.all().filter((n) => (n.primary && S.authed) || (!n.primary && n.token && n.status !== 'auth'))
+		return this.all().filter((n) => (n.primary && n.status === 'online') || (!n.primary && n.token && n.status !== 'auth'))
 	},
 
 	multi() {
@@ -291,6 +359,7 @@ const NodeManager = {
 		this.stopSSE(node)
 		this.nodes.delete(id)
 		if (S.nodeFilter === id) S.nodeFilter = 'all'
+		if (S.launch.nodeId === id) selectLaunchNode(null)
 		this.save()
 	},
 
@@ -298,14 +367,43 @@ const NodeManager = {
 	syncFromServerPeers(peers) {
 		if (!Array.isArray(peers) || !peers.length) return false
 		let changed = false
-		const byUrl = new Map([...this.nodes.values()].filter((n) => !n.primary).map((n) => [normalizeUrl(n.url), n]))
+		const secondaries = () => [...this.nodes.values()].filter((n) => !n.primary)
 		for (const p of peers) {
 			const url = normalizeUrl(p?.url)
 			if (!url || url === normalizeUrl(location.origin)) continue
-			const existing = byUrl.get(url)
+			const pLabelKey = (p.label || '').trim().toLowerCase()
+			const allSec = secondaries()
+			const byUrlMatch = allSec.find((n) => normalizeUrl(n.url) === url)
+			const byIdMatch = p.id && p.id !== 'primary' ? this.nodes.get(p.id) : null
+			const byLabelMatches = pLabelKey ? allSec.filter((n) => (n.label || '').trim().toLowerCase() === pLabelKey) : []
+			const existing = byUrlMatch || byIdMatch || byLabelMatches[0] || null
 			if (existing) {
+				// Absorb any stale duplicates with the same label (preserving an existing bearer token if needed).
+				let migratedToken = false
+				for (const dup of byLabelMatches) {
+					if (dup === existing) continue
+					if (!existing.token && dup.token) {
+						existing.token = dup.token
+						existing.status = 'connecting'
+						migratedToken = true
+					}
+					this.stopSSE(dup)
+					this.nodes.delete(dup.id)
+					if (S.nodeFilter === dup.id) S.nodeFilter = existing.id
+					if (S.launch.nodeId === dup.id) selectLaunchNode(existing.id)
+					changed = true
+				}
+				const urlChanged = normalizeUrl(existing.url) !== url
+				if (urlChanged) {
+					existing.url = url
+					this.stopSSE(existing)
+					changed = true
+				}
 				if (p.label && existing.label !== p.label) { existing.label = p.label; changed = true }
 				if (p.role && !existing.state && existing.role !== p.role) { existing.role = p.role; changed = true }
+				if ((urlChanged || migratedToken) && existing.token) {
+					this.refreshState(existing).then(() => this.connectSSE(existing)).catch(() => {})
+				}
 				continue
 			}
 			const id = p.id && !this.nodes.has(p.id) && p.id !== 'primary' ? p.id : `n-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
@@ -325,7 +423,6 @@ const NodeManager = {
 				sseRetry: 2000,
 				sseTimer: null,
 			})
-			byUrl.set(url, this.nodes.get(id))
 			changed = true
 		}
 		if (changed) this.save()
@@ -345,7 +442,8 @@ const NodeManager = {
 	},
 
 	async call(nodeId, apiPath, body) {
-		const node = this.get(nodeId)
+		const node = this.nodes.get(nodeId)
+		if (!node) throw new Error('This machine is no longer configured.')
 		const headers = {}
 		if (body !== undefined) {
 			headers['content-type'] = 'application/json'
@@ -358,6 +456,7 @@ const NodeManager = {
 			method: body === undefined ? 'GET' : 'POST',
 			headers,
 			cache: 'no-store',
+			signal: AbortSignal.timeout(body === undefined ? 8000 : 90000),
 			credentials: node.primary ? 'same-origin' : 'omit',
 			...(body !== undefined ? { body: JSON.stringify(body) } : {}),
 		}
@@ -365,47 +464,79 @@ const NodeManager = {
 		try {
 			res = await fetch(this.apiUrl(node, apiPath), init)
 		} catch {
-			if (!node.primary) node.status = 'offline'
 			throw new Error(`${this.displayName(node)} did not answer. Check that the board is running.`)
 		}
-		const data = await res.json().catch(() => ({ error: `${this.displayName(node)} returned an invalid response.` }))
+		const data = await res.json().catch(() => null)
+		if (!data) throw new Error(`${this.displayName(node)} returned an incomplete response.`)
 		if (res.status === 401 && apiPath !== 'login') {
-			if (node.primary) showLogin()
-			else {
-				node.status = 'auth'
-				this.stopSSE(node)
-				render()
-			}
+			if (this.nodes.get(nodeId) === node) this.requireLogin(node)
 			throw new Error(data.error || 'Log in first.')
 		}
 		if (!res.ok) throw new Error(data.error || 'Something went wrong. Try again.')
 		return data
 	},
 
+	requireLogin(node) {
+		node.status = 'auth'
+		this.stopSSE(node)
+		node.state = null
+		node.jobs = []
+		if (parsePaneKey(S.pane)?.nodeId === node.id) go('list')
+		if (this.get('primary').status === 'auth' && !this.authed().some((peer) => !peer.primary)) showLogin()
+		else render()
+	},
+
 	applyState(node, state) {
+		if (!S.authed) return
+		app.classList.remove('hidden')
+		$('connecting').classList.add('hidden')
+		const firstState = !node.state
 		node.state = state
 		node.lastOk = Date.now()
 		node.status = 'online'
 		if (state?.node?.role) node.role = state.node.role
 		if (node.primary && state?.node?.name) node.label = state.node.name
 		if (node.primary && Array.isArray(state?.peers)) this.syncFromServerPeers(state.peers)
+		if (node.primary && PAGE_BUILD_ID && state?.buildId && state.buildId !== PAGE_BUILD_ID) {
+			maybeReloadForUpdate(state.buildId)
+		}
+		if (firstState) {
+			for (const session of state.sessions || []) {
+				if (session.status === 'needs-you' && !session.snoozedUntil) {
+					S.needs.add(node.id + ':' + session.id + '|' + (session.prompt?.fingerprint || ''))
+				}
+			}
+			void resyncPush([node])
+		}
 		alertNewNeeds()
 		render()
 		syncBadgeAndNotifications()
 	},
 
-	async refreshState(node) {
+	refreshState(node) {
+		if (!node || this.nodes.get(node.id) !== node) return Promise.resolve(false)
+		if (!node.refreshing) {
+			node.refreshing = this.fetchState(node).finally(() => { node.refreshing = null })
+		}
+		return node.refreshing
+	},
+
+	async fetchState(node) {
 		if (!node.primary && !node.token) {
 			node.status = 'auth'
 			return false
 		}
+		const url = node.url
+		const lastState = node.state
 		try {
 			const data = await this.call(node.id, 'state')
-			this.applyState(node, data)
+			if (this.nodes.get(node.id) !== node || node.url !== url) return false
+			if (node.state === lastState) this.applyState(node, data)
 			return true
 		} catch {
-			if (node.primary && S.authed) node.status = 'offline'
-			else if (!node.primary && node.status !== 'auth') node.status = 'offline'
+			if (this.nodes.get(node.id) !== node || node.url !== url || node.state !== lastState) return false
+			if (node.status !== 'auth') node.status = 'offline'
+			if (app.classList.contains('hidden') && S.authed) $('connecting').textContent = 'Waiting for a machine to reconnect…'
 			render()
 			return false
 		}
@@ -434,7 +565,7 @@ const NodeManager = {
 	},
 
 	connectSSE(node) {
-		if (!S.authed || document.hidden) return
+		if (!S.authed || document.hidden || this.nodes.get(node.id) !== node || node.status === 'auth') return
 		if (!node.primary && !node.token) {
 			node.status = 'auth'
 			return
@@ -445,6 +576,16 @@ const NodeManager = {
 		const headers = { accept: 'text/event-stream' }
 		if (!node.primary && node.token) headers.authorization = `Bearer ${node.token}`
 		;(async () => {
+			let watchdog
+			let timedOut = false
+			const armWatchdog = (ms) => {
+				clearTimeout(watchdog)
+				watchdog = setTimeout(() => {
+					timedOut = true
+					ac.abort()
+				}, ms)
+			}
+			armWatchdog(8000)
 			try {
 				const res = await fetch(this.apiUrl(node, 'events'), {
 					headers,
@@ -453,22 +594,18 @@ const NodeManager = {
 					signal: ac.signal,
 				})
 				if (res.status === 401) {
-					if (node.primary) showLogin()
-					else {
-						node.status = 'auth'
-						render()
-					}
+					this.requireLogin(node)
 					return
 				}
 				if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`)
-				node.sseConnected = true
-				node.sseRetry = 2000
+				armWatchdog(35000)
 				const reader = res.body.getReader()
 				const decoder = new TextDecoder()
 				let buf = ''
 				while (true) {
 					const { done, value } = await reader.read()
 					if (done) break
+					armWatchdog(35000)
 					buf += decoder.decode(value, { stream: true })
 					let sep
 					while ((sep = buf.search(/\r?\n\r?\n/)) >= 0) {
@@ -484,14 +621,17 @@ const NodeManager = {
 						}
 						if (eventName === 'state' && dataLines.length) {
 							try {
-								this.applyState(node, JSON.parse(dataLines.join('\n')))
+								const state = JSON.parse(dataLines.join('\n'))
+								node.sseConnected = true
+								node.sseRetry = 2000
+								this.applyState(node, state)
 							} catch {}
 						}
 					}
 				}
 				throw new Error('SSE stream ended')
 			} catch {
-				if (ac.signal.aborted) return
+				if (node.sseAbort !== ac || (ac.signal.aborted && !timedOut)) return
 				node.sseConnected = false
 				if (Date.now() - node.lastOk > 10_000 && node.status !== 'auth') {
 					node.status = 'offline'
@@ -500,6 +640,8 @@ const NodeManager = {
 				const delay = node.sseRetry
 				node.sseRetry = Math.min(15_000, Math.round(node.sseRetry * 1.6))
 				node.sseTimer = setTimeout(() => this.connectSSE(node), delay)
+			} finally {
+				clearTimeout(watchdog)
 			}
 		})()
 	},
@@ -615,6 +757,7 @@ function go(view, paneKey) {
 }
 
 function route() {
+	const prevView = S.view
 	const prevPane = S.pane
 	const hash = location.hash
 	if (hash.startsWith('#p=')) {
@@ -622,7 +765,8 @@ function route() {
 		const parsed = parsePaneKey(decodeURIComponent(hash.slice(3)))
 		const key = parsed?.key || null
 		if (key !== S.pane) {
-			if (prevPane) S.drafts.set(prevPane, $('text').value)
+			paneRead = null
+			if (prevPane) saveTextDraft('text', $('text').value, prevPane, activeDraftIdentity)
 			stopSubagentWatch()
 			$('sheet-subagent')?.classList.add('hidden')
 			S.pane = key
@@ -638,11 +782,13 @@ function route() {
 			$('chat').innerHTML = ''
 			$('jump-bottom')?.classList.add('hidden')
 			delete S.html.chat
-			$('text').value = S.drafts.get(key) || ''
+			activeDraftIdentity = paneDraftIdentity(key)
+			$('text').value = textDraft('text', key)
 			autoGrow($('text'))
+			renderPictures('text')
 		}
 	} else {
-		if (prevPane) S.drafts.set(prevPane, $('text').value)
+		if (prevPane) saveTextDraft('text', $('text').value, prevPane, activeDraftIdentity)
 		if (hash === '#jobs') {
 			S.view = 'jobs'
 			S.pane = null
@@ -654,6 +800,7 @@ function route() {
 			S.pane = null
 		}
 	}
+	if (S.view !== prevView || S.pane !== prevPane) leaveVoiceRoute()
 	app.dataset.view = S.view
 	for (const btn of document.querySelectorAll('[data-nav]')) {
 		const nav = btn.dataset.nav
@@ -674,15 +821,14 @@ window.addEventListener('hashchange', route)
 
 // ---------- polling (fallback when SSE disconnected, plus pane chat/term & periodic jobs)
 
-async function tick() {
+function tick() {
 	clearTimeout(S.timer)
 	if (S.authed && !document.hidden) {
-		const polls = NodeManager.all()
-			.filter((n) => !n.sseConnected && n.status !== 'auth')
-			.map((n) => NodeManager.refreshState(n))
-		if (polls.length) await Promise.allSettled(polls)
-		if (S.view === 'pane') await refreshPane()
-		if (S.view === 'jobs' || Date.now() - S.lastJobsFetch > 30_000) await refreshAllJobs()
+		for (const node of NodeManager.all()) {
+			if (!node.sseConnected && node.status !== 'auth') void NodeManager.refreshState(node)
+		}
+		if (S.view === 'pane') void refreshPane()
+		if (S.view === 'jobs' || Date.now() - S.lastJobsFetch > 30_000) void refreshAllJobs()
 	}
 	S.timer = setTimeout(tick, S.view === 'pane' ? 1200 : 3000)
 }
@@ -733,8 +879,9 @@ async function syncBadgeAndNotifications() {
 	try {
 		const reg = await navigator.serviceWorker?.getRegistration()
 		for (const n of (await reg?.getNotifications()) || []) {
-			const match = sessions.find((s) => s.paneId === n.data?.pane && (!n.data?.node || s.nodeName === n.data.node))
-			if (n.data?.kind === 'needs-you' && (!match || match.prompt?.fingerprint !== n.data.fingerprint)) n.close()
+			if (NodeManager.nodes.get(n.data?.nodeId)?.status !== 'online') continue
+			const match = sessions.find((s) => s.paneId === n.data?.pane && s.nodeId === n.data?.nodeId && isNeeds(s))
+			if (n.data?.kind === 'needs-you' && (!match || (match.prompt?.fingerprint || null) !== n.data.fingerprint)) n.close()
 		}
 	} catch {}
 }
@@ -749,13 +896,83 @@ function renderJobBadges() {
 	for (const el of document.querySelectorAll('[data-job-errors]')) el.textContent = errCount || ''
 }
 
+// Keep device-local reading positions without storing conversation text.
+function readHistory() {
+	try {
+		const rows = JSON.parse(localStorage.getItem('board-reading') || '[]')
+		return new Map(rows)
+	} catch { return new Map() }
+}
+const readingHistory = readHistory()
+const readingKey = (s) => JSON.stringify([s.key, s.created, NodeManager.get(s.nodeId)?.url])
+function saveHistory() {
+	while (readingHistory.size > 300) readingHistory.delete(readingHistory.keys().next().value)
+	try { localStorage.setItem('board-reading', JSON.stringify([...readingHistory])) } catch {}
+}
+function trackSessions(sessions) {
+	let changed = false
+	for (const s of sessions) {
+		const key = readingKey(s)
+		if (!readingHistory.has(key)) {
+			readingHistory.set(key, { seen: s.replyId || null })
+			changed = true
+		}
+		if (S.view === 'pane' && s.key === S.pane && lastVisited !== key && !document.hidden) {
+			lastVisited = key
+			const record = readingHistory.get(key)
+			record.visited = Date.now()
+			readingHistory.delete(key)
+			readingHistory.set(key, record)
+			changed = true
+		}
+	}
+	if (changed) saveHistory()
+}
+let lastVisited = null
+function hasUnread(s) {
+	return Boolean(s.replyId && s.status === 'done' && s.replyId !== readingHistory.get(readingKey(s))?.seen)
+}
+function markLatestRead() {
+	const s = byKey(S.pane)
+	const chat = $('chat')
+	if (!s || !hasUnread(s) || document.hidden || topOpenSheet() || paneMode() !== 'chat' || !chat.clientHeight ||
+		S.chat?.replyId !== s.replyId || chat.scrollHeight - chat.clientHeight - chat.scrollTop > 70) return
+	const record = readingHistory.get(readingKey(s))
+	if (!record) return
+	record.seen = s.replyId
+	saveHistory()
+	renderList(allSessions())
+	renderInbox(allSessions())
+}
+function renderInbox(sessions) {
+	const list = ordered(sessions).filter((s) => displayStatus(s) !== 'offline')
+	const needs = list.filter(isNeeds)
+	const unread = list.filter(hasUnread)
+	for (const badge of document.querySelectorAll('[data-inbox-count]')) badge.textContent = needs.length + unread.length || ''
+	if ($('sheet-inbox').classList.contains('hidden')) return
+	const visit = (s) => readingHistory.get(readingKey(s))?.visited || 0
+	const remaining = list.filter((s) => !isNeeds(s) && !hasUnread(s))
+	const recent = remaining.filter(visit).sort((a,b) => visit(b) - visit(a)).slice(0, 8)
+	const pinned = remaining.filter((s) => s.pinned && !recent.includes(s))
+	const section = (label, group, expanded = false) => group.length
+		? '<h3 class="label">' + label + ' · ' + group.length + '</h3>' + group.map((s) => '<div class="inbox-row">' + card(s, expanded) + '</div>').join('') : ''
+	const empty = !needs.length && !unread.length ? '<p class="hint">No pending questions or unread replies on connected machines.</p>' : ''
+	setHtml('inbox-rows', $('inbox-rows'), section('Needs you', needs, true) + section('Unread replies', unread) +
+		empty + section('Recent', recent) + section('Pinned', pinned))
+}
+function openInbox() {
+	$('sheet-inbox').classList.remove('hidden')
+	renderInbox(allSessions())
+	$('sheet-inbox').querySelector('.sheet-body').scrollTop = 0
+	$('sheet-inbox').querySelector('[data-close]').focus({ preventScroll: true })
+}
+
 function render() {
-	const primary = NodeManager.get('primary')
-	if (!primary.state) return
 	const sessions = allSessions()
+	trackSessions(sessions)
+	renderInbox(sessions)
 	const needs = sessions.filter(isNeeds)
-	document.title = needs.length ? `(${needs.length}) AI Whisperer` : "AI Whisperer"
-	for (const el of document.querySelectorAll('[data-needs]')) el.textContent = needs.length || ''
+	document.title = needs.length ? `(${needs.length}) whisperer_` : "whisperer_"
 	renderJobBadges()
 
 	const anyLive = NodeManager.all().some((n) => n.status === 'online' && Date.now() - n.lastOk < 20_000)
@@ -763,14 +980,6 @@ function render() {
 	liveEl.classList.toggle('off', !anyLive)
 	const anySse = NodeManager.all().some((n) => n.sseConnected)
 	liveEl.querySelector('span').textContent = anySse ? 'LIVE' : 'POLL'
-
-	const focusNode = S.nodeFilter !== 'all' ? NodeManager.get(S.nodeFilter) : primary
-	const health = focusNode?.state?.health || primary.state.health
-	const pct = (used, total) => (total ? Math.round((used / total) * 100) : 0)
-	const cpu = Math.min(100, Math.round((health.load / health.cpus) * 100))
-	const mem = pct(health.memUsed, health.memTotal)
-	const disk = pct(health.diskUsed, health.diskTotal)
-	setHtml('stats', $('stats'), [['CPU', cpu], ['RAM', mem], ['DSK', disk]].map(([n, v]) => `<span class="${v > 85 ? 'hot' : ''}">${n} ${v}%</span>`).join(''))
 
 	renderNodeBar(sessions)
 	renderList(sessions)
@@ -790,7 +999,7 @@ function renderNodeBar(sessions) {
 	}
 	bar.classList.remove('hidden')
 	const nodes = NodeManager.all()
-	const totalNeeds = sessions.filter(isNeeds).length
+	const totalNeeds = S.nodeFilter === 'all' ? 0 : sessions.filter(isNeeds).length
 	const allPill = `<button class="node-pill ${S.nodeFilter === 'all' ? 'on' : ''}" data-node-filter="all">All${totalNeeds ? `<span class="pill-count">${totalNeeds}</span>` : ''}</button>`
 	const pills = nodes.map((n) => {
 		const nNeeds = sessions.filter((s) => s.nodeId === n.id && isNeeds(s)).length
@@ -800,10 +1009,9 @@ function renderNodeBar(sessions) {
 }
 
 function matches(s) {
-	if (S.nodeFilter !== 'all' && s.nodeId !== S.nodeFilter) return false
 	if (S.filter !== 'all' && s.project !== S.filter) return false
 	if (!S.query) return true
-	const hay = [s.session, s.title, s.lastPrompt, s.branch, s.project, s.note, s.nodeName, s.pr ? `#${s.pr.number} ${s.pr.title}` : ''].join(' ').toLowerCase()
+	const hay = [s.session, s.title, s.lastPrompt, s.branch, s.project, s.note, s.nodeName, s.model, s.harness, HARNESS_NAMES[s.harness], s.prompt?.question, s.pr ? `#${s.pr.number} ${s.pr.title}` : ''].join(' ').toLowerCase()
 	return S.query.split(/\s+/).every((word) => hay.includes(word))
 }
 
@@ -828,15 +1036,32 @@ function harnessCatalog(nodeId, harness = 'claude') {
 	return harnessInfo(nodeId, harness)?.catalog || DEFAULT_CLAUDE_CATALOG
 }
 
-function nodeHasAgy(nodeId) {
-	return Boolean(NodeManager.get(nodeId)?.state?.harnesses?.agy?.installed)
+const HARNESS_NAMES = { claude: 'Claude', agy: 'Gemini', codex: 'Codex' }
+
+function availableHarnesses(nodeId) {
+	return Object.keys(HARNESS_NAMES).filter((id) => harnessInfo(nodeId, id)?.installed)
 }
 
 function activeLaunchHarness(nodeId) {
-	if (!nodeHasAgy(nodeId)) return 'claude'
-	if (S.launch.harness === 'agy' || S.launch.harness === 'claude') return S.launch.harness
-	const st = NodeManager.get(nodeId)?.state
-	return st?.lastHarness === 'agy' ? 'agy' : 'claude'
+	const preferred = S.launch.harness || NodeManager.get(nodeId)?.state?.lastHarness
+	return availableHarnesses(nodeId).includes(preferred) ? preferred : availableHarnesses(nodeId)[0] || 'claude'
+}
+
+function renderHarnessButtons(prefix, nodeId) {
+	const ids = availableHarnesses(nodeId)
+	const field = $(prefix + '-harness')
+	if (!ids.includes(field.value)) field.value = ids[0] || 'claude'
+	$(prefix + '-harness-wrap').classList.toggle('hidden', ids.length < 2)
+	for (const btn of $(prefix + '-harness-bar').children) {
+		const id = btn.getAttribute('data-' + prefix + '-harness')
+		btn.classList.toggle('hidden', !ids.includes(id))
+		btn.classList.toggle('on', id === field.value)
+	}
+	return field.value
+}
+
+function codexHint(info) {
+	return { text: info.signedIn ? 'ChatGPT subscription' : 'On this machine, run codex login and sign in with ChatGPT.' }
 }
 
 function findFamilyInCatalog(catalog, familyOrModelIdOrLabel) {
@@ -906,6 +1131,7 @@ function formatQuotaHint(usage) {
 }
 
 function harnessBadge(s) {
+	if (s.harness === 'codex') return '<span class="harness-tag codex">CODEX</span>'
 	if (s.harness === 'agy') return '<span class="harness-tag agy">GEMINI</span>'
 	if (s.harness === 'claude') return '<span class="harness-tag claude">CLAUDE</span>'
 	return ''
@@ -919,20 +1145,6 @@ function ctxBadge(s) {
 function prBadge(pr) {
 	if (!pr) return ''
 	return `<a class="pr-badge ${esc(pr.checks || 'none')} ${pr.isDraft ? 'draft' : ''}" href="${esc(pr.url)}" target="_blank" rel="noopener noreferrer" data-pr-link title="${esc(pr.title || '')}"><i></i>#${pr.number}</a>`
-}
-
-function shortModelTag(s) {
-	if (!s.model && !s.pendingSwitch) return ''
-	if (s.pendingSwitch) {
-		const p = s.pendingSwitch
-		const cat = harnessCatalog(s.nodeId, s.harness || 'claude')
-		const famLabel = p.model ? findFamilyInCatalog(cat, p.model)?.label || p.model : ''
-		const txt = [famLabel, p.effort ? EFFORT_SHORT[p.effort] || p.effort : ''].filter(Boolean).join('·')
-		return `<span class="model-tag pending">→ ${esc(txt)}</span>`
-	}
-	const fam = s.harness === 'agy' ? s.model : (s.model || '').split(' ')[0]
-	const eff = s.effort && s.effort !== 'default' ? `·${EFFORT_SHORT[s.effort] || s.effort}` : ''
-	return `<span class="model-tag">${esc(fam + eff)}</span>`
 }
 
 function formatDuration(ms) {
@@ -952,93 +1164,182 @@ function agentBadge(s) {
 	return `<span class="agent-badge running"><i></i>${active} agent${active > 1 ? 's' : ''}</span>`
 }
 
-function cardAgentsPreview(s) {
-	const running = (s.subagents || []).filter((a) => a.status === 'running')
-	if (!running.length) return ''
-	const lead = running[0]
-	const more = running.length > 1 ? ` +${running.length - 1}` : ''
-	const activity = lead.note ? ` · ${lead.note}` : ''
-	return `<div class="card-agents"><i></i><span><b>${esc(lead.description)}${more}</b>${esc(activity)}</span></div>`
+// Presentation only. Commands still use the main pane's actual status.
+function displayStatus(s) {
+	const node = NodeManager.get(s.nodeId)
+	if (!node || node.status === 'offline' || node.status === 'auth') return 'offline'
+	if (s.snoozedUntil && s.status === 'needs-you') return 'snoozed'
+	if (s.status === 'done' && s.activeSubagents) return 'working'
+	return s.status
 }
 
-function card(s) {
-	const needs = isNeeds(s)
-	const what = needs ? s.prompt?.question || s.note : s.title || firstLine(s.lastPrompt) || s.note
-	const now = s.status === 'working' ? s.note : s.snoozedUntil ? `snoozed until ${new Date(s.snoozedUntil).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : ''
-	const context = needs && s.prompt?.context?.length ? `<div class="prompt-context">${esc(s.prompt.context.slice(-3).join('\n'))}</div>` : ''
-	const agentsLine = !needs ? cardAgentsPreview(s) : ''
-	const nodeTag = NodeManager.multi() ? `<span class="node-tag">${esc(s.nodeName)}</span>` : ''
-	const hTag = harnessBadge(s)
-	const aTag = agentBadge(s)
-	const mTag = shortModelTag(s)
-	const cTag = ctxBadge(s)
-	const isActive = S.pane === s.key
-	return `<div class="card ${needs ? 'needs-you' : s.status}${isActive ? ' active' : ''}" data-open="${esc(s.key)}" role="button" tabindex="0">
-		<div class="tile">${ICON.term}</div>
-		<div class="card-main">
-			<div class="card-head"><span class="name">${esc(label(s))}</span>${hTag}${nodeTag}${aTag}${prBadge(s.pr)}<span class="state ${s.status}"><i></i>${STATE_LABEL[s.status]}</span></div>
-			<div class="what">${esc(what)}</div>${context}${agentsLine}
-			<div class="meta">${ICON.branch}<span>${esc(s.project)}${s.branch ? ` · ${esc(s.branch)}` : ''}</span>${mTag}${cTag}${now ? `<span>· ${esc(now)}</span>` : ''}</div>
-		</div>
-		<div class="side"><span>${ago(s.changedAt)}</span><button class="star ${s.pinned ? 'on' : ''}" data-pin="${esc(s.session)}" data-node="${esc(s.nodeId)}" aria-label="${s.pinned ? 'Unpin' : 'Pin'}">${ICON.star}</button></div>
-	</div>`
+function toolActivity(note) {
+	const match = /^(Bash|run_command|Edit|edit_file|Write|write_file|Read|read_file|Grep|Glob): (.+)$/.exec(note)
+	if (!match) return note
+	const [, tool, detail] = match
+	if (tool === 'Bash' || tool === 'run_command') return 'Running ' + detail
+	if (tool === 'Grep' || tool === 'Glob') return 'Searching for ' + detail
+	const verb = { Edit: 'Editing', edit_file: 'Editing', Write: 'Writing', write_file: 'Writing', Read: 'Reading', read_file: 'Reading' }
+	return verb[tool] + ' ' + detail.split('/').slice(-2).join('/')
+}
+
+function activityText(s, status) {
+	if (status === 'offline') return 'Last known state · ' + STATE_LABEL[s.status]
+	if (status === 'snoozed') return 'Until ' + new Date(s.snoozedUntil).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+	if (status === 'needs-you') return s.prompt?.question || s.note
+	if (status === 'working') {
+		const lead = s.subagents?.find((a) => a.status === 'running')
+		const count = s.activeSubagents
+		const agents = count ? count + (count === 1 ? ' agent' : ' agents') : ''
+		const background = s.status === 'done' || (lead && s.note === 'Thinking')
+		const note = background ? lead?.description || 'Running in background' : toolActivity(s.note)
+		return [agents, note].filter(Boolean).join(' · ')
+	}
+	if (status === 'done' && s.note !== 'Ready') {
+		const prompt = firstLine(messageText(s.lastPrompt)).trim()
+		if (prompt && s.title && prompt !== displayTitle(s)) return 'Last request · ' + prompt
+	}
+	return s.note || label(s)
+}
+
+function maybeReloadForUpdate(nextBuildId) {
+	if (S.updatePending === nextBuildId) return
+	S.updatePending = nextBuildId
+	const hasDraft = pictureDrafts.size > 0 || submissions.size > 0 ||
+		[...S.drafts.values(), ...savedTextDrafts.values()].some((draft) => Date.now() - draft.at < draftMaxAge) ||
+		['text', 'ask-input', 'new-prompt'].some((id) => $(id)?.value.trim())
+	const recording = Boolean(document.querySelector('.voice-bar:not(.hidden)'))
+	if (!hasDraft && !recording && sessionStorage.getItem('deck-reloaded-build') !== nextBuildId) {
+		sessionStorage.setItem('deck-reloaded-build', nextBuildId)
+		location.reload()
+		return
+	}
+	toast('whisperer_ updated — reload to see the latest UI')
+}
+
+function card(s, expanded) {
+	const status = displayStatus(s)
+	const title = s.title?.trim() || (s.status !== 'shell' && firstLine(messageText(s.lastPrompt)).trim()) || label(s)
+	const detail = activityText(s, status)
+	const harness = HARNESS_NAMES[s.harness] || ''
+	const source = [NodeManager.multi() && s.nodeName, harness, s.project].filter(Boolean).join(' · ')
+	const showPrompt = expanded && status === 'needs-you'
+	const context = showPrompt ? promptContext(s.prompt) : ''
+	return `<div class="card ${status}${S.pane === s.key ? ' active' : ''}${showPrompt ? ' expanded' : ''}">
+		<button class="card-open" data-open="${esc(s.key)}">
+			<span class="card-line"><span class="state ${status}"><i></i>${STATE_LABEL[status]}</span>
+				<span class="source">${esc(source)}</span><span class="age"></span></span>
+			<span class="card-title">${hasUnread(s) ? '<i class="unread-dot" role="img" aria-label="Unread reply"></i>' : ''}${esc(title)}</span>
+			<span class="activity">${esc(detail)}</span>
+		</button>
+		<button class="star ${s.pinned ? 'on' : ''}" data-pin="${esc(s.session)}" data-node="${esc(s.nodeId)}" aria-label="${s.pinned ? 'Unpin' : 'Pin'} ${esc(title)}">${ICON.star}</button>
+		${prBadge(s.pr)}${context}
+	</div>${showPrompt ? quickActions(s) : ''}`
+}
+
+function promptContext(prompt) {
+	return prompt?.context?.length ? `<div class="prompt-context">${esc(prompt.context.join('\n'))}</div>` : ''
+}
+
+function permissionOptions(prompt) {
+	if (prompt?.kind !== 'confirm' || prompt.options?.length !== 2) return null
+	const allow = prompt.options.find((o) => /^(?:yes|allow|approve|allow once|approve once)$/i.test(o.label.trim()))
+	const deny = prompt.options.find((o) => o.style === 'danger' || /^(?:no|reject|deny)$/i.test(o.label.trim()))
+	return allow && deny && allow !== deny ? { allow, deny } : null
 }
 
 function quickActions(s) {
-	const options = (s.prompt?.options || []).slice(0, 3)
-	const buttons = options.map((o, i) => {
-		const isDanger = o.style === 'danger' || o.key === 'n' || /^(no|reject)\b/i.test(o.label)
-		const cls = i === 0 ? 'primary' : isDanger ? 'danger' : ''
-		return `<button class="btn small ${cls}" data-answer="${esc(s.key)}" data-key="${esc(o.key)}" data-fp="${esc(s.prompt.fingerprint)}">${esc(o.key)} · ${esc(short(o.label, 22))}</button>`
+	const permission = permissionOptions(s.prompt)
+	const options = permission ? [permission.allow, permission.deny] : []
+	const buttons = options.map((o) => {
+		const cls = o === permission.allow ? 'primary' : 'danger'
+		return `<button class="btn small ${cls}" data-answer="${esc(s.key)}" data-key="${esc(o.key)}" data-fp="${esc(s.prompt.fingerprint)}">${esc(o.label)}</button>`
 	})
-	buttons.push(`<button class="btn small" data-open="${esc(s.key)}">Open</button>`, `<button class="btn small" data-snooze="${esc(s.session)}" data-node="${esc(s.nodeId)}">Snooze</button>`)
+	buttons.push(`<button class="btn small" data-open="${esc(s.key)}">${s.prompt && !permission ? 'Review choices' : 'Open'}</button>`, `<button class="btn small" data-snooze="${esc(s.session)}" data-node="${esc(s.nodeId)}">Snooze</button>`)
 	return `<div class="quick">${buttons.join('')}</div>`
 }
 
-function section(title, list, cls = '') {
-	if (!list.length) return ''
-	return `<div class="section ${cls}"><h2 class="label">${title}</h2><span class="n">${list.length}</span></div>${list.map(card).join('')}`
+// Keep unchanged rows mounted so a tick on another machine doesn't interrupt
+// a tap, reset a scrolled approval strip, or take focus from the keyboard.
+function renderRows(rows) {
+	const groups = $('groups')
+	const existing = new Map([...groups.children].map((el) => [el.dataset.row, el]))
+	let next = groups.firstElementChild
+	for (const { key, html, session } of rows) {
+		const el = existing.get(key) || document.createElement('div')
+		existing.delete(key)
+		el.dataset.row = key
+		if (el !== next) groups.insertBefore(el, next)
+		next = el.nextElementSibling
+		if (el.rowHtml !== html) {
+			el.innerHTML = html
+			el.rowHtml = html
+		}
+		if (session) {
+			const age = el.querySelector('.age')
+			const value = ago(session.changedAt)
+			if (age.textContent !== value) age.textContent = value
+		}
+	}
+	for (const el of existing.values()) el.remove()
 }
 
 function renderList(all) {
-	const scoped = S.nodeFilter === 'all' ? all : all.filter((s) => s.nodeId === S.nodeFilter)
-	const visible = ordered(all.filter(matches))
-	const needs = visible.filter(isNeeds)
-	setHtml('needs', $('needs'), needs.length ? `<div class="section needs"><h2 class="label">Needs you</h2><span class="n">${needs.length}</span></div>${needs.map((s) => card(s) + quickActions(s)).join('')}` : '')
-
+	const selected = S.nodeFilter === 'all' ? null : NodeManager.get(S.nodeFilter)
+	const scoped = selected ? all.filter((s) => s.nodeId === selected.id) : all
 	const projects = [...new Set(scoped.map((s) => s.project))].sort()
-	if (S.filter !== 'all' && !projects.includes(S.filter)) S.filter = 'all'
-	const chip = (value, text, count, dot) => `<button class="chip ${S.filter === value ? 'on' : ''}" data-filter="${esc(value)}">${dot ? '<span class="dot"></span>' : ''}${esc(text)}${count !== null ? ` <small>${count}</small>` : ''}</button>`
-	setHtml('chips', $('chips'), chip('all', 'All', null) + projects.map((p) => chip(p, p, scoped.filter((s) => s.project === p).length, scoped.some((s) => s.project === p && isNeeds(s)))).join(''))
-
-	const rest = visible.filter((s) => !isNeeds(s))
-	let html
-	const selectedNode = S.nodeFilter !== 'all' ? NodeManager.get(S.nodeFilter) : null
-	if (selectedNode && selectedNode.status === 'auth') {
-		html = `<div class="empty">${esc(NodeManager.displayName(selectedNode))} needs login.<br><br><button type="button" class="btn small primary" data-node-auth="${esc(selectedNode.id)}">Log in</button></div>`
-	} else if (selectedNode && selectedNode.status === 'offline' && !scoped.length) {
-		html = `<div class="empty">${esc(NodeManager.displayName(selectedNode))} is offline.</div>`
-	} else if (!scoped.length) html = '<div class="empty">No sessions yet. Type a task above, or tap New.</div>'
-	else if (!visible.length) html = '<div class="empty">Nothing matches.</div>'
-	else if (S.group === 'project') {
-		html = [...new Set(rest.map((s) => s.project))].sort().map((p) => section(esc(p), rest.filter((s) => s.project === p))).join('')
-	} else {
-		const pinned = rest.filter((s) => s.pinned)
-		const others = rest.filter((s) => !s.pinned)
-		html =
-			section('★ Pinned', pinned) +
-			section('Working', others.filter((s) => s.status === 'working')) +
-			section('Done', others.filter((s) => s.status === 'done' || s.status === 'needs-you')) +
-			section('Other', others.filter((s) => s.status === 'running' || s.status === 'shell'))
+	if (!projects.includes(S.filter)) S.filter = 'all'
+	const picker = $('project-filter')
+	setHtml('projects', picker, '<option value="all">All projects</option>' + projects.map((p) => `<option value="${esc(p)}">${esc(p)}</option>`).join(''))
+	if (picker.value !== S.filter) picker.value = S.filter
+	picker.hidden = projects.length < 2
+	const matchesScope = ordered(scoped.filter(matches))
+	for (const button of document.querySelectorAll('.summary [data-activity]')) {
+		const status = button.dataset.activity
+		const count = matchesScope.filter((s) => displayStatus(s) === status).length
+		button.querySelector('b').textContent = count
+		button.setAttribute('aria-pressed', S.activity === status)
+		button.disabled = !count && S.activity !== status
 	}
-	setHtml('groups', $('groups'), html)
+	const visible = S.activity ? matchesScope.filter((s) => displayStatus(s) === S.activity) : matchesScope
+	const rows = []
+	const add = (list, title = '') => {
+		if (!list.length) return
+		if (title) rows.push({ key: 'heading:' + title, html: `<div class="section"><h2 class="label">${esc(title)}</h2><span class="n">${list.length}</span></div>` })
+		for (const s of list) rows.push({ key: s.key, html: card(s, S.activity === 'needs-you' || S.group === 'status'), session: s })
+	}
+	let empty
+	if (selected?.status === 'auth') {
+		empty = `${esc(NodeManager.displayName(selected))} needs login.<br><br><button type="button" class="btn small primary" data-node-auth="${esc(selected.id)}">Log in</button>`
+	} else if (selected?.status === 'offline' && !scoped.length) {
+		empty = `${esc(NodeManager.displayName(selected))} is offline.`
+	} else if (!scoped.length) empty = 'No sessions yet. Type a task below, or tap New.'
+	else if (!visible.length) empty = 'No matching sessions.'
+	else if (S.group === 'project') {
+		for (const project of projects) add(visible.filter((s) => s.project === project), project)
+	} else if (S.group === 'status' && !S.activity) {
+		for (const status of ['needs-you', 'working', 'done', 'snoozed', 'running', 'shell', 'offline']) {
+			add(visible.filter((s) => displayStatus(s) === status), STATE_LABEL[status])
+		}
+	} else add(visible)
+	if (empty) {
+		const clear = S.query || S.filter !== 'all' || S.activity || S.nodeFilter !== 'all'
+		rows.push({ key: 'empty', html: `<div class="empty">${empty}${clear ? '<br><br><button type="button" class="btn small" data-clear-filters>Clear filters</button>' : ''}</div>` })
+	}
+	renderRows(rows)
 	renderQuickLaunch()
 }
 
 function launchNodeId() {
-	const online = NodeManager.online()
-	if (S.launch.nodeId && online.some((n) => n.id === S.launch.nodeId)) return S.launch.nodeId
-	return activeNodeForContext()
+	return S.launch.nodeId || activeNodeForContext()
+}
+
+function selectLaunchNode(nodeId) {
+	if (S.launch.nodeId === nodeId) return
+	S.launch.nodeId = nodeId
+	S.launch.folder = null
+	S.launch.model = ''
+	S.launch.effort = ''
 }
 
 function rootLabel(workRoot) {
@@ -1054,15 +1355,21 @@ function renderQuickLaunch() {
 	const bar = $('quick-launch')
 	if (!bar) return
 	const nodeId = launchNodeId()
-	const node = NodeManager.get(nodeId)
+	const node = NodeManager.nodes.get(nodeId)
 	const st = node?.state
-	if (!st) return setHtml('quick-launch', bar, '')
+	const chev = '<svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>'
+	let machinePill = ''
+	if (node && NodeManager.multi()) {
+		const tag = node.status === 'auth' ? ' (log in)' : node.status === 'offline' ? ' (offline)' : node.status === 'connecting' ? ' (connecting)' : ''
+		machinePill = `<button type="button" class="ql-pill" data-ql-node><strong>${esc(NodeManager.displayName(node))}${tag}</strong>${chev}</button>`
+	}
+	if (!st) return setHtml('quick-launch', bar, machinePill)
 	const folders = st.folders || []
 	const folder = S.launch.folder && folders.includes(S.launch.folder) ? S.launch.folder : st.lastFolder || folders[0] || ''
 	const harness = activeLaunchHarness(nodeId)
 	const hInfo = harnessInfo(nodeId, harness)
 	const catalog = hInfo?.catalog || DEFAULT_CLAUDE_CATALOG
-	const defaults = harness === 'agy' ? hInfo?.defaults || { label: 'Neon', effort: 'high' } : st.defaultModel || { model: 'Default', effort: 'default' }
+	const defaults = harness === 'codex' ? hInfo.defaults : harness === 'agy' ? hInfo?.defaults || { label: 'Neon', effort: 'high' } : st.defaultModel || { model: 'Default', effort: 'default' }
 	const chosenFam = S.launch.model ? findFamilyInCatalog(catalog, S.launch.model) : null
 	const modelText = chosenFam
 		? chosenFam.label
@@ -1074,19 +1381,12 @@ function renderQuickLaunch() {
 	const isFixed = Boolean(chosenFam && (chosenFam.fixedModelId || !chosenFam.efforts?.length))
 	const effortText = isFixed ? '' : S.launch.effort || (defaults.effort && defaults.effort !== 'default' ? defaults.effort : '')
 	const hasOverride = Boolean(S.launch.model || S.launch.effort)
-	const chev = '<svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>'
 	const pills = []
-	if (nodeHasAgy(nodeId)) {
-		pills.push(
-			`<span class="ql-harness" role="group" aria-label="Harness">` +
-				`<button type="button" class="${harness === 'claude' ? 'on claude' : ''}" data-ql-harness="claude">Claude</button>` +
-				`<button type="button" class="${harness === 'agy' ? 'on agy' : ''}" data-ql-harness="agy">Gemini</button>` +
-				`</span>`,
-		)
-	}
-	if (NodeManager.all().length > 1) {
-		const tag = node?.status === 'auth' ? ' (log in)' : node?.status === 'offline' ? ' (offline)' : ''
-		pills.push(`<button type="button" class="ql-pill" data-ql-node><strong>${esc(NodeManager.displayName(node))}${tag}</strong>${chev}</button>`)
+	if (machinePill) pills.push(machinePill)
+	const ids = availableHarnesses(nodeId)
+	if (ids.length > 1) {
+		const choices = ids.map((id) => `<button type="button" class="${harness === id ? 'on ' + id : ''}" data-ql-harness="${id}">${HARNESS_NAMES[id]}</button>`)
+		pills.push(`<span class="ql-harness" role="group" aria-label="Harness">${choices.join('')}</span>`)
 	}
 	if (folders.length) {
 		pills.push(`<button type="button" class="ql-pill" data-ql-folder>${esc(shortFolder(folder, st.workRoot))}${chev}</button>`)
@@ -1102,41 +1402,71 @@ function renderPane(sessions = allSessions()) {
 	const list = ordered(sessions)
 	const dock = $('switcher-dock')
 	if (dock) dock.classList.toggle('empty', list.length < 2)
-	setHtml('switcher', $('switcher'), list.map((t) => `<button class="tab ${isNeeds(t) ? 'needs-you' : t.status} ${t.key === S.pane ? 'on' : ''}" data-open="${esc(t.key)}"><i></i>${esc(short(label(t), 18))}</button>`).join(''))
-	if (!s) return
+	setHtml('switcher', $('switcher'), list.map((t) => `<button class="tab ${displayStatus(t)} ${t.key === S.pane ? 'on' : ''}" data-open="${esc(t.key)}"><i></i>${esc(short(displayTitle(t), 20))}</button>`).join(''))
+	if (!s) {
+		const parsed = parsePaneKey(S.pane)
+		const node = NodeManager.nodes.get(parsed?.nodeId)
+		const message = !node ? 'This machine is no longer configured.' :
+			node.status === 'auth' ? 'Log in to this machine from Settings.' :
+			node.status === 'offline' ? 'This machine is offline.' : 'Waiting for session details…'
+		setHtml('pane-info', $('pane-info'), '<div class="empty">' + esc(message) + '</div>')
+		return
+	}
+	const identity = paneDraftIdentity(S.pane)
+	if (identity && identity !== activeDraftIdentity) {
+		const pendingText = activeDraftIdentity ? '' : $('text').value
+		activeDraftIdentity = identity
+		if (pendingText.trim()) saveTextDraft('text', pendingText)
+		S.drafts.delete(S.pane)
+		$('text').value = textDraft('text')
+		autoGrow($('text'))
+		renderSubmission('text')
+	}
 	if (!S.model && s.model) {
 		S.model = { model: s.model, modelId: s.modelId || null, effort: s.effort || 'default', pendingSwitch: s.pendingSwitch || null }
 	}
-	const what = S.chat?.title || s.title || firstLine(s.lastPrompt) || s.note
+	const title = (S.chat?.title || s.title || '').trim() || label(s)
+	const hasRealTitle = Boolean((S.chat?.title || s.title || '').trim())
+	const what = hasRealTitle ? label(s) : firstLine(messageText(s.lastPrompt)) || s.note
 	const mode = paneMode()
 	const nodeTag = NodeManager.multi() ? `<span class="node-tag">${esc(s.nodeName)}</span>` : ''
 	const hTag = harnessBadge(s)
 	const cTag = ctxBadge(s)
 	const costBit = typeof s.costUsd === 'number' && s.costUsd > 0 ? ` · $${s.costUsd.toFixed(2)}` : ''
+	$('composer').querySelector('.attach').classList.toggle('hidden', s.harness === 'shell')
+	const status = displayStatus(s)
+	const paneTags = [hTag, nodeTag, agentBadge(s), prBadge(s.pr)].filter(Boolean).join('')
 	setHtml(
 		'pane-info',
 		$('pane-info'),
-		`<div class="card-head"><span class="name">${esc(label(s))}</span>${hTag}${nodeTag}${agentBadge(s)}${prBadge(s.pr)}<span class="state ${s.status}"><i></i>${STATE_LABEL[s.status]}</span></div>
-		<div class="meta pane-sub">${ICON.branch}<span>${esc(s.project)}${s.branch ? ` · ${esc(s.branch)}` : ''}${costBit}</span>${cTag}<span>· ${esc(what)}</span></div>`,
+		`<div class="card-head"><span class="name ${hasRealTitle ? 'titled' : ''}">${esc(title)}</span><span class="state ${status}"><i></i>${STATE_LABEL[status]}</span></div>
+		<div class="meta pane-sub">${paneTags}${ICON.branch}<span>${esc(s.project)}${s.branch ? ` · ${esc(s.branch)}` : ''}${costBit}</span>${cTag}<span>· ${esc(what)}</span></div>`,
 	)
+	const lw = $('live-work-bar')
+	if (lw) {
+		const showLive = status === 'working' && s.status === 'working' && Boolean(s.note)
+		lw.classList.toggle('hidden', !showLive)
+		setHtml('live-work-bar', lw, showLive ? `<span class="dots"><i></i><i></i><i></i></span><span class="lw-text">${esc(s.note)}</span>` : '')
+	}
 	renderSubagentsBar(s)
 	$('chat-wrap').classList.toggle('hidden', mode !== 'chat')
 	$('term-wrap').classList.toggle('hidden', mode !== 'terminal')
-	$('keys').classList.toggle('hidden', !settings.keys)
+	$('keys').classList.toggle('hidden', !settings.keys && !(s.harness === 'codex' && s.status === 'needs-you'))
 	setHtml('composer-bar', $('composer-bar'), composerBarHtml(s))
 	if (mode === 'chat') renderChat(s)
-	const p = s.status === 'needs-you' ? s.prompt : null
+	const p = s.status === 'needs-you' && status !== 'offline' ? s.prompt : null
+	const permission = permissionOptions(p)
 	setHtml(
 		'prompt-card',
 		$('prompt-card'),
 		p
-			? `<div class="prompt"><div class="q">${esc(p.question || s.note)}</div>
-		<div class="options">${p.options.map((o, i) => {
-			const isDanger = o.style === 'danger' || o.key === 'n' || /^(no|reject)\b/i.test(o.label)
-			const cls = i === 0 ? 'primary' : isDanger ? 'danger' : ''
+			? `<div class="prompt"><div class="q">${esc(p.question || s.note)}</div>${promptContext(p)}
+		<div class="options">${p.options.map((o) => {
+			const isDanger = o.style === 'danger' || permission?.deny === o
+			const cls = isDanger ? 'danger' : permission?.allow === o ? 'primary' : ''
 			return `<button class="btn ${cls}" data-answer="${esc(s.key)}" data-key="${esc(o.key)}" data-fp="${esc(p.fingerprint)}"><b>${esc(o.key)}</b>${esc(o.label)}</button>`
 		}).join('')}
-		<button class="btn" data-key-press="esc">Esc · cancel</button></div></div>`
+		<button class="btn" data-answer="${esc(s.key)}" data-key="esc" data-fp="${esc(p.fingerprint)}">Esc · cancel</button></div></div>`
 			: '',
 	)
 	const qb = $('bang-queue')
@@ -1163,26 +1493,47 @@ function renderPane(sessions = allSessions()) {
 	}
 }
 
-// Chat unless you picked the terminal, or no Claude runs in this pane (a plain shell, or another program).
-function paneMode() {
-	const s = byKey(S.pane)
-	const noClaude = s && (s.status === 'shell' || s.status === 'running')
-	return settings.mode === 'terminal' || noClaude || S.chat?.available === false ? 'terminal' : 'chat'
+function hasChat(s) {
+	return S.chat?.available !== false && (s?.harness === 'codex' || (s?.status !== 'shell' && s?.status !== 'running'))
 }
+
+function paneMode() {
+	return settings.mode === 'terminal' || !hasChat(byKey(S.pane)) ? 'terminal' : 'chat'
+}
+
+let paneRead = null
 
 async function refreshPane() {
 	const key = S.pane
+	const mode = paneMode()
+	if (!key || (paneRead?.key === key && paneRead.mode === mode)) return
+	const request = { key, mode }
+	paneRead = request
+	try {
+		await readPane(request)
+	} finally {
+		if (paneRead === request) paneRead = null
+	}
+}
+
+async function readPane(request) {
+	const { key } = request
 	const parsed = parsePaneKey(key)
 	if (!parsed) return
 	const { nodeId, paneId } = parsed
+	const node = NodeManager.nodes.get(nodeId)
+	if (!node || node.status === 'offline' || node.status === 'auth') return
+	const url = node.url
+	const current = () => S.pane === key && paneRead === request && NodeManager.nodes.get(nodeId) === node && node.url === url
 	if (paneMode() === 'chat') {
 		try {
 			const chat = await api(`chat?id=${encodeURIComponent(paneId)}`, undefined, nodeId)
-			if (key !== S.pane) return
+			if (!current()) return
 			S.chat = chat
 			S.model = { model: chat.model, modelId: chat.modelId || null, effort: chat.effort, pendingSwitch: chat.pendingSwitch }
 			if (!chat.available) S.termText = null
 		} catch (error) {
+			if (!current()) return
 			toast(error.message)
 			if (/gone/.test(error.message)) go('list')
 			return
@@ -1191,8 +1542,7 @@ async function refreshPane() {
 	}
 	try {
 		const data = await api(`pane?id=${encodeURIComponent(paneId)}`, undefined, nodeId)
-		if (key !== S.pane) return
-		const node = NodeManager.get(nodeId)
+		if (!current()) return
 		S.paneData = { ...data, key, nodeId, nodeName: NodeManager.displayName(node), paneId: data.id }
 		S.model = { model: data.model, modelId: data.modelId || null, effort: data.effort, pendingSwitch: data.pendingSwitch }
 		const term = $('term')
@@ -1206,6 +1556,7 @@ async function refreshPane() {
 		}
 		renderPane()
 	} catch (error) {
+		if (!current()) return
 		toast(error.message)
 		if (/gone/.test(error.message)) go('list')
 	}
@@ -1215,16 +1566,13 @@ async function refreshPane() {
 
 function composerBarHtml(s) {
 	const items = []
-	const isClaude = s.status !== 'shell' && (s.status !== 'running' || Boolean(S.model?.model || s.model))
-	if (isClaude) {
+	const isClaude = s.harness !== 'codex' && s.status !== 'shell' && (s.status !== 'running' || Boolean(S.model?.model || s.model))
+	if (isClaude || s.harness === 'codex') {
 		const chip = modelChip(s)
 		if (chip) items.push(chip)
 	}
 	if (s.status === 'working') {
-		items.push(`<button type="button" class="action-btn stop-btn" data-key-press="esc" title="Interrupt Claude (Esc)">■ Stop</button>`)
-	} else if (s.status === 'needs-you' && s.prompt?.options?.[0]) {
-		const opt = s.prompt.options[0]
-		items.push(`<button type="button" class="action-btn approve-btn" data-answer="${esc(s.key)}" data-key="${esc(opt.key)}" data-fp="${esc(s.prompt.fingerprint)}">✓ Approve</button>`)
+		items.push(`<button type="button" class="action-btn stop-btn" data-key-press="esc" title="Interrupt session (Esc)">■ Stop</button>`)
 	} else if (s.status === 'done' && isClaude) {
 		items.push(`<button type="button" class="action-btn" data-key-press="stab" title="Cycle permission mode (Shift+Tab)">⇧Tab</button>`)
 	}
@@ -1232,8 +1580,7 @@ function composerBarHtml(s) {
 		items.push(`<button type="button" class="action-btn" data-slash-sheet aria-label="Slash commands">/</button>`)
 	}
 	const mode = paneMode()
-	const canChat = S.chat?.available !== false && s.status !== 'shell' && s.status !== 'running'
-	if (canChat) {
+	if (hasChat(s)) {
 		const nextMode = mode === 'chat' ? 'terminal' : 'chat'
 		items.push(`<button type="button" class="action-btn" data-mode="${nextMode}">${mode === 'chat' ? 'Term' : 'Chat'}</button>`)
 	}
@@ -1250,6 +1597,7 @@ function modelChip(s) {
 	const effLabel = m.effort && m.effort !== 'default' ? ` · ${EFFORT_SHORT[m.effort] || m.effort}` : ''
 	const pendModelLabel = pending?.model ? findFamilyInCatalog(cat, pending.model)?.label || pending.model : ''
 	const text = pending ? `⏳ → ${[pendModelLabel, pending.effort ? EFFORT_SHORT[pending.effort] || pending.effort : ''].filter(Boolean).join(' · ')}` : `${m.model}${effLabel}`
+	if (s.harness === 'codex') return `<span class="model-chip">${esc(text)}</span>`
 	return `<button type="button" class="model-chip ${pending ? 'pending' : ''}" data-model-sheet>${esc(text)}<svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></button>`
 }
 
@@ -1297,7 +1645,7 @@ function openLaunchModelSheet() {
 	const harness = activeLaunchHarness(nodeId)
 	const hInfo = harnessInfo(nodeId, harness)
 	const catalog = hInfo?.catalog || DEFAULT_CLAUDE_CATALOG
-	const defaults = harness === 'agy' ? hInfo?.defaults || {} : node?.state?.defaultModel || { model: 'Default', effort: 'default' }
+	const defaults = harness === 'codex' ? hInfo.defaults : harness === 'agy' ? hInfo?.defaults || {} : node?.state?.defaultModel || { model: 'Default', effort: 'default' }
 	const curFamObj = findFamilyInCatalog(catalog, harness === 'agy' ? defaults.modelId || defaults.family || defaults.label : defaults.model)
 	const curFamily = curFamObj?.family || (harness === 'claude' ? modelFamilyOf(defaults.model) : '')
 	const curEffort = curFamObj?.fixedModelId ? '' : EFFORTS.includes(defaults.effort) ? defaults.effort : ''
@@ -1307,7 +1655,7 @@ function openLaunchModelSheet() {
 		harness,
 		nodeId,
 		catalog,
-		sessionLabel: `New ${harness === 'agy' ? 'Gemini' : 'Claude'} on ${NodeManager.displayName(node)}`,
+		sessionLabel: `New ${HARNESS_NAMES[harness]} on ${NodeManager.displayName(node)}`,
 		busy: false,
 		curFamily,
 		curEffort,
@@ -1328,7 +1676,7 @@ function renderModelSheet() {
 	const families = catalog.families || DEFAULT_CLAUDE_CATALOG.families
 	const presets = catalog.presets || []
 	const selFam = findFamilyInCatalog(catalog, d.model)
-	const validEfforts = selFam ? (selFam.fixedModelId ? [] : (selFam.efforts || []).map((e) => e.effort)) : EFFORTS
+	const validEfforts = selFam ? (selFam.fixedModelId ? [] : (selFam.efforts || []).map((e) => e.effort)) : catalog.efforts || EFFORTS
 	if (validEfforts.length && d.effort && !validEfforts.includes(d.effort)) {
 		d.effort = validEfforts.includes('high') ? 'high' : validEfforts[0]
 	} else if (!validEfforts.length) {
@@ -1389,7 +1737,7 @@ async function applyModelDraft(override = null) {
 			S.launch.effort = resolved.fixed || resolved.effort === d.curEffort ? '' : resolved.effort
 		} else {
 			S.launch.model = nextFamily === d.curFamily ? '' : nextFamily
-			S.launch.effort = resolved.effort === d.curEffort ? '' : resolved.effort
+			S.launch.effort = !nextEffortRaw || resolved.effort === d.curEffort ? '' : resolved.effort
 		}
 		$('sheet-model').classList.add('hidden')
 		renderQuickLaunch()
@@ -1717,6 +2065,13 @@ function formatTime(ms) {
 	return new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
 }
 
+function messageText(text) {
+	return String(text || '').replace(/Please inspect the attached pictures at these local paths:(?:\n\/[^\n]*\/\.ai-whisperer\/pictures\/[a-f0-9]{32}\.(?:png|jpg)){1,4}$/, (block) => {
+		const n = block.split('\n').length - 1
+		return n === 1 ? '1 picture attached' : n + ' pictures attached'
+	})
+}
+
 function renderChatItems(items, prefix = '') {
 	let html = ''
 	let lastAt = 0
@@ -1733,7 +2088,7 @@ function renderChatItems(items, prefix = '') {
 			while (i < items.length && items[i].kind === 'tool') run.push(items[i++])
 			html += renderToolGroup(run, prefix)
 		} else {
-			if (it.kind === 'user') html += `<div class="msg user"><div class="bubble">${esc(it.text)}</div></div>`
+			if (it.kind === 'user') html += `<div class="msg user"><div class="bubble">${esc(messageText(it.text))}</div></div>`
 			else if (it.kind === 'assistant') html += `<div class="msg assistant">${markdown(it.text)}</div>`
 			else html += `<div class="msg ${it.kind}"><span>${esc(it.text)}</span></div>`
 			i++
@@ -1746,16 +2101,19 @@ function renderChat(s) {
 	const chat = $('chat')
 	if (!S.chat?.items) return setHtml('chat', chat, '<div class="empty">Loading the conversation…</div>')
 	const items = S.chat.items
-	// A sent message shows as pending until Claude's transcript has it.
+	// A sent message shows as pending until the transcript has it.
 	const recent = items.slice(-12).filter((i) => i.kind === 'user' || i.kind === 'command').map((i) => i.text.trim())
 	S.pending = S.pending.filter((p) => !recent.includes(p.text.trim()) && Date.now() - p.at < 60_000)
-	let html = items.length ? renderChatItems(items) : '<div class="empty">No messages yet. Tell Claude what to do.</div>'
-	for (const p of S.pending) html += `<div class="msg user pending"><div class="bubble">${esc(p.text)}</div></div>`
-	if (s.status === 'working') html += `<div class="typing"><span class="dots"><i></i><i></i><i></i></span><span>${esc(s.note)}</span></div>`
+	let html = S.chat.visibleOnly ? '<div class="msg-time">Showing recent messages from this pane</div>' : ''
+	html += renderChatItems(items)
+	if (S.chat.notice) html += `<pre class="chat-notice">${esc(S.chat.notice)}</pre>`
+	if (!html && !S.pending.length) html = '<div class="empty">No messages yet.</div>'
+	for (const p of S.pending) html += `<div class="msg user pending"><div class="bubble">${esc(messageText(p.text))}</div></div>`
 	const atBottom = S.html.chat === undefined || chat.scrollTop + chat.clientHeight >= chat.scrollHeight - 70
 	setHtml('chat', chat, html)
 	if (atBottom) {
 		chat.scrollTop = chat.scrollHeight
+		markLatestRead()
 		$('jump-bottom')?.classList.add('hidden')
 	}
 }
@@ -1766,6 +2124,7 @@ $('chat').addEventListener(
 		const chat = $('chat')
 		const away = chat.scrollHeight - (chat.scrollTop + chat.clientHeight) > 150
 		$('jump-bottom')?.classList.toggle('hidden', !away)
+		if (!away) markLatestRead()
 	},
 	{ passive: true },
 )
@@ -1806,7 +2165,7 @@ function markdown(src) {
 			for (i++; i < lines.length && !/^\s*```/.test(lines[i]); i++) code.push(lines[i])
 			i++
 			const body = code.join('\n')
-			const runnable = isRunnableCode(lang, body)
+			const runnable = isRunnableCode(lang, body) && byKey(S.pane)?.harness !== 'codex'
 			const runBtn = runnable ? '<button type="button" class="code-btn run-bang-btn" data-run-bang>▶ Run !</button>' : ''
 			out.push(`<div class="code-wrap"><div class="code-actions">${runBtn}<button type="button" class="code-btn copy-btn" data-copy-code>Copy</button></div><pre class="code">${esc(body)}</pre></div>`)
 		} else if (/^\s*\|/.test(line)) {
@@ -2085,44 +2444,249 @@ async function pressKey(key) {
 	}
 }
 
+// Keep pictures local to each draft. Only the final send/new request carries bytes.
+const pictureDrafts = new Map()
+const pictureKey = (id) => id === 'text' ? S.pane : id
+
+function pictureTarget(id) {
+	if (id === 'text') return parsePaneKey(S.pane)?.nodeId
+	if (id === 'new-prompt') return $('new-node').value
+	return launchNodeId()
+}
+
+async function preparePicture(file) {
+	if (!/^image\/(png|jpeg|webp|gif|avif|heic|heif)$/.test(file.type)) throw new Error('Choose a photo or screenshot.')
+	if (file.size > 25 * 1024 * 1024) throw new Error('Choose a picture under 25 MB.')
+	const bitmap = await createImageBitmap(file).catch(() => null)
+	if (!bitmap) throw new Error('Can’t open this picture. Try PNG or JPEG.')
+	try {
+		const canvas = document.createElement('canvas')
+		const scale = Math.min(1, 2048 / Math.max(bitmap.width, bitmap.height))
+		canvas.width = Math.max(1, Math.round(bitmap.width * scale))
+		canvas.height = Math.max(1, Math.round(bitmap.height * scale))
+		const ctx = canvas.getContext('2d')
+		const encode = (type, quality) => new Promise((resolve) => canvas.toBlob(resolve, type, quality))
+		// Drop camera metadata and keep screenshot text lossless when it fits.
+		ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height)
+		let blob = file.type === 'image/png' ? await encode('image/png') : null
+		const limit = 2 * 1024 * 1024
+		if (!blob || blob.size > limit) {
+			ctx.globalCompositeOperation = 'destination-over'
+			ctx.fillStyle = 'white'
+			ctx.fillRect(0, 0, canvas.width, canvas.height)
+			blob = await encode('image/jpeg', 0.9)
+			if (blob?.size > limit) blob = await encode('image/jpeg', 0.7)
+		}
+		if (!blob || blob.size > limit) throw new Error('Picture too large. Try a smaller crop.')
+		return await new Promise((resolve, reject) => {
+			const reader = new FileReader()
+			reader.onload = () => resolve(reader.result)
+			reader.onerror = () => reject(new Error('Could not read picture.'))
+			reader.readAsDataURL(blob)
+		})
+	} finally {
+		bitmap.close()
+	}
+}
+
+function submissionKey(id) {
+	return id === 'text' ? (S.pane && 'reply:' + S.pane) : 'launch'
+}
+
+function renderSubmission(id) {
+	const input = $(id)
+	const form = input.form
+	const submit = form.querySelector('[type="submit"]')
+	const pending = submissions.has(submissionKey(id))
+	const picture = pictureDrafts.get(pictureKey(id))
+	const busy = pending || Boolean(picture?.busy)
+	const blankReply = id === 'text' && !input.value.trim() && !picture?.images.length
+	submit.disabled = busy || blankReply
+	form.querySelector('.attach').disabled = busy
+	form.classList.toggle('submitting', pending)
+	submit.setAttribute('aria-busy', String(pending))
+	if (id === 'new-prompt') submit.textContent = pending ? 'Starting…' : 'Start'
+	else submit.setAttribute('aria-label', pending ? (id === 'text' ? 'Sending…' : 'Starting…') : (id === 'text' ? 'Send' : 'Start'))
+}
+
+function renderPictures(id) {
+	const key = pictureKey(id)
+	const draft = pictureDrafts.get(key)
+	const bar = $(id + '-pictures')
+	const busy = Boolean(draft?.busy)
+	renderSubmission(id)
+	if (id === 'ask-input') $('ask').querySelector('.go').classList.toggle('ready', Boolean(draft || $(id).value.trim()))
+	bar.replaceChildren()
+	if (!draft) return
+	for (const [i, src] of draft.images.entries()) {
+		const remove = document.createElement('button')
+		remove.type = 'button'
+		remove.disabled = busy
+		remove.setAttribute('aria-label', 'Remove picture ' + (i + 1))
+		const image = new Image()
+		image.alt = ''
+		image.src = src
+		remove.append(image)
+		remove.onclick = () => {
+			draft.images.splice(i, 1)
+			if (!draft.images.length) pictureDrafts.delete(key)
+			renderPictures(id)
+		}
+		bar.append(remove)
+	}
+	const label = document.createElement('span')
+	label.textContent = draft.busy || 'To ' + draft.machine
+	bar.append(label)
+}
+
+async function addPictures(id, files) {
+	cancelCountdown()
+	const key = pictureKey(id)
+	const nodeId = pictureTarget(id)
+	const node = NodeManager.nodes.get(nodeId)
+	if (submissions.has(submissionKey(id))) return
+	if (!node || !key || (id === 'text' && byKey(key)?.harness === 'shell')) return toast('Choose an AI session.')
+	const draft = pictureDrafts.get(key) || { images: [], nodeId, machine: NodeManager.displayName(node) }
+	if (draft.busy) return
+	if (nodeId !== draft.nodeId) return toast('Remove the pictures before changing machines.')
+	if (files.length + draft.images.length > 4) return toast('Attach up to four pictures.')
+	draft.busy = 'Preparing…'
+	pictureDrafts.set(key, draft)
+	renderPictures(id)
+	try {
+		for (const file of files) draft.images.push(await preparePicture(file))
+	} catch (error) {
+		toast(error.message)
+	} finally {
+		draft.busy = ''
+		if (!draft.images.length && pictureDrafts.get(key) === draft) pictureDrafts.delete(key)
+		if (key === pictureKey(id)) renderPictures(id)
+	}
+}
+
+async function sendWithPictures(id, nodeId, send) {
+	const key = pictureKey(id)
+	const draft = pictureDrafts.get(key)
+	if (!draft) return send(undefined)
+	if (draft.busy) throw new Error(draft.busy)
+	if (draft.nodeId !== nodeId) throw new Error('Switch back to ' + draft.machine + ' or remove the pictures.')
+	const node = NodeManager.nodes.get(nodeId)
+	if (node?.status !== 'online' || !node.state?.node?.hasPictures) throw new Error('Picture upload unavailable on this machine.')
+	draft.busy = 'Sending…'
+	renderPictures(id)
+	try {
+		const result = await send(draft.images)
+		if (pictureDrafts.get(key) === draft) pictureDrafts.delete(key)
+		return result
+	} finally {
+		draft.busy = ''
+		if (key === pictureKey(id)) renderPictures(id)
+	}
+}
+
+for (const id of ['ask-input', 'text', 'new-prompt']) {
+	const input = $(id)
+	const button = input.form.querySelector('.attach')
+	button.innerHTML = '<svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="9" cy="9" r="1.5"/><path d="m4 18 5-5 3 3 4-5 5 6"/></svg>'
+	button.onclick = () => {
+		const picker = document.createElement('input')
+		picker.type = 'file'
+		picker.accept = 'image/*'
+		picker.multiple = true
+		const key = pictureKey(id)
+		const nodeId = pictureTarget(id)
+		picker.onchange = () => {
+			if (key !== pictureKey(id) || nodeId !== pictureTarget(id)) return toast('Destination changed. Choose pictures again.')
+			if (picker.files.length) addPictures(id, [...picker.files])
+		}
+		picker.click()
+	}
+	input.addEventListener('paste', (e) => {
+		if (!e.clipboardData?.files.length) return
+		e.preventDefault()
+		addPictures(id, [...e.clipboardData.files])
+	})
+	input.form.addEventListener('dragover', (e) => {
+		if (e.dataTransfer.types.includes('Files')) e.preventDefault()
+	})
+	input.form.addEventListener('drop', (e) => {
+		if (!e.dataTransfer.files.length) return
+		e.preventDefault()
+		addPictures(id, [...e.dataTransfer.files])
+	})
+}
+
 async function sendReply(overrideText = null) {
 	cancelCountdown()
 	const parsed = parsePaneKey(S.pane)
 	if (!parsed) return
+	const requestKey = submissionKey('text')
+	if (submissions.has(requestKey)) return
+	const draftIdentity = activeDraftIdentity
 	const text = overrideText !== null ? overrideText : $('text').value
 	const s = byKey(S.pane)
 	const trimmed = text.trim()
-	const isBang = s?.status !== 'shell' && /^!\s*\S/.test(trimmed)
+	if (!trimmed && !(overrideText === null && pictureDrafts.get(parsed.key)?.images.length)) return
+	submissions.add(requestKey)
+	renderSubmission('text')
+	const isBang = s?.harness !== 'codex' && s?.status !== 'shell' && /^!\s*\S/.test(trimmed)
 	try {
 		let bangRes = null
-		if (isBang) {
+		let sentText = text
+		if (overrideText === null && pictureDrafts.has(parsed.key)) {
+			if (isBang) throw new Error('Remove pictures before running a command.')
+			const result = await sendWithPictures('text', parsed.nodeId, (pictures) => api('send', { pane: parsed.paneId, text, pictures }, parsed.nodeId))
+			sentText = result.prompt
+		} else if (isBang) {
 			bangRes = await api('run-bang', { pane: parsed.paneId, command: trimmed.replace(/^!\s*/, '') }, parsed.nodeId)
 		} else {
 			await api('send', { pane: parsed.paneId, text }, parsed.nodeId)
 		}
 		if (overrideText === null) {
-			$('text').value = ''
-			autoGrow($('text'))
-			if (S.pane) S.drafts.delete(S.pane)
+			const submittedDrafts = draftIdentity ? savedTextDrafts : S.drafts
+			if (submittedDrafts.get(draftIdentity || parsed.key)?.text === text) saveTextDraft('text', '', parsed.key, draftIdentity)
+			if (S.pane === parsed.key && (!draftIdentity || activeDraftIdentity === draftIdentity) && $('text').value === text) {
+				$('text').value = ''
+				autoGrow($('text'))
+			}
 		}
 		if (bangRes?.queued) {
 			toast('Queued (!) — runs after prompt')
 			NodeManager.refreshState(NodeManager.get(parsed.nodeId)).catch(() => {})
-		} else if (trimmed && paneMode() === 'chat') {
-			S.pending.push({ text: isBang ? `! ${firstLine(trimmed.replace(/^!\s*/, ''))}` : text, at: Date.now() })
+		} else if (S.pane === parsed.key && sentText?.trim() && paneMode() === 'chat') {
+			S.pending.push({ text: isBang ? `! ${firstLine(trimmed.replace(/^!\s*/, ''))}` : sentText, at: Date.now() })
 			renderPane()
 		}
 		setTimeout(tick, 250)
 	} catch (error) {
 		toast(error.message)
+	} finally {
+		submissions.delete(requestKey)
+		renderSubmission('text')
 	}
 }
 
-async function startSession(fields, nodeId = activeNodeForContext()) {
-	const result = await api('new', { cols: phoneCols(), ...fields }, nodeId)
-	toast(`Started ${result.name}`)
-	await NodeManager.refreshState(NodeManager.get(nodeId))
-	go('pane', `${nodeId}:${result.pane}`)
+async function startSession(fields, nodeId = activeNodeForContext(), inputId = null) {
+	const node = NodeManager.nodes.get(nodeId)
+	if (node?.status !== 'online') {
+		const name = node ? NodeManager.displayName(node) : 'The selected machine'
+		throw new Error(node?.status === 'auth' ? `Log in to ${name} before starting a session.` : `${name} is unavailable. Choose an online machine or try again later.`)
+	}
+	const requestKey = submissionKey('ask-input')
+	if (submissions.has(requestKey)) throw new Error('A session is already starting.')
+	submissions.add(requestKey)
+	for (const id of ['ask-input', 'new-prompt']) renderSubmission(id)
+	try {
+		const launch = (pictures) => api('new', { cols: phoneCols(), ...fields, pictures }, nodeId)
+		const result = inputId ? await sendWithPictures(inputId, nodeId, launch) : await launch()
+		toast(`Started ${result.name}`)
+		await NodeManager.refreshState(NodeManager.get(nodeId))
+		go('pane', `${nodeId}:${result.pane}`)
+		return result
+	} finally {
+		submissions.delete(requestKey)
+		for (const id of ['ask-input', 'new-prompt']) renderSubmission(id)
+	}
 }
 
 function openNext() {
@@ -2205,7 +2769,8 @@ document.addEventListener('click', async (e) => {
 		const input = $('text')
 		input.value = t.dataset.prefill
 		autoGrow(input)
-		if (S.pane) S.drafts.set(S.pane, input.value)
+		if (S.pane) saveTextDraft('text', input.value, S.pane, activeDraftIdentity)
+		renderSubmission('text')
 		input.focus()
 		return
 	}
@@ -2216,15 +2781,15 @@ document.addEventListener('click', async (e) => {
 		$('keys').classList.toggle('hidden', !settings.keys)
 		return renderPane()
 	}
-	if (t.dataset.paneMenu !== undefined) return openPaneMenu()
+	if (t.dataset.paneMenu !== undefined) return openSessionMenu(S.pane, t)
 	if (t.dataset.qlHarness) {
-		const next = t.dataset.qlHarness === 'agy' ? 'agy' : 'claude'
+		const next = t.dataset.qlHarness
 		if (S.launch.harness !== next) {
 			S.launch.harness = next
 			S.launch.model = ''
 			S.launch.effort = ''
 		}
-		toast(`Harness: ${next === 'agy' ? 'Gemini' : 'Claude'}`)
+		toast(`Harness: ${HARNESS_NAMES[next]}`)
 		return renderQuickLaunch()
 	}
 	if (t.dataset.qlNode !== undefined) {
@@ -2233,17 +2798,13 @@ document.addEventListener('click', async (e) => {
 		const cur = launchNodeId()
 		const idx = allNodes.findIndex((n) => n.id === cur)
 		const next = allNodes[(idx + 1) % allNodes.length]
+		selectLaunchNode(next.id)
 		if (next.status === 'auth') {
+			renderQuickLaunch()
 			openNodeSheet(next)
 			return
 		}
-		S.launch.nodeId = next.id
-		S.launch.folder = null
-		if (!nodeHasAgy(next.id) && S.launch.harness === 'agy') {
-			S.launch.harness = 'claude'
-			S.launch.model = ''
-			S.launch.effort = ''
-		}
+		if (next.state && !availableHarnesses(next.id).includes(S.launch.harness)) S.launch.harness = null
 		toast(`Launch target: ${NodeManager.displayName(next)}${next.status === 'offline' ? ' (offline)' : ''}`)
 		return renderQuickLaunch()
 	}
@@ -2277,9 +2838,10 @@ document.addEventListener('click', async (e) => {
 	}
 	if (t.dataset.nodeFilter) {
 		S.nodeFilter = t.dataset.nodeFilter
-		S.launch.nodeId = t.dataset.nodeFilter === 'all' ? null : t.dataset.nodeFilter
+		selectLaunchNode(t.dataset.nodeFilter === 'all' ? null : t.dataset.nodeFilter)
 		return render()
 	}
+	if (t.dataset.nodeAuth === 'primary') return showLogin()
 	if (t.dataset.nodeAuth) return openNodeSheet(NodeManager.get(t.dataset.nodeAuth))
 	if (t.dataset.jobLog) return openJobLog(t.dataset.jobLog, t.dataset.jobId)
 	if (t.dataset.jobRun) return startJobRun(t.dataset.jobRun, t.dataset.jobId, false)
@@ -2289,13 +2851,14 @@ document.addEventListener('click', async (e) => {
 		const preset = NodeManager.get(nodeId)?.state?.presets?.[Number(t.dataset.presetIdx)]
 		if (preset) {
 			$('new-prompt').value = preset.prompt || ''
+			saveTextDraft('new-prompt', $('new-prompt').value)
 			if (preset.mode) $('new-mode').value = preset.mode
 			$('new-prompt').focus()
 		}
 		return
 	}
 	if (t.dataset.newHarness) {
-		const next = t.dataset.newHarness === 'agy' ? 'agy' : 'claude'
+		const next = t.dataset.newHarness
 		if ($('new-harness').value !== next) {
 			$('new-harness').value = next
 			$('new-model').value = ''
@@ -2305,7 +2868,7 @@ document.addEventListener('click', async (e) => {
 		return
 	}
 	if (t.dataset.handoffHarness) {
-		const next = t.dataset.handoffHarness === 'agy' ? 'agy' : 'claude'
+		const next = t.dataset.handoffHarness
 		if ($('handoff-harness').value !== next) {
 			$('handoff-harness').value = next
 			populateHandoffHarness($('handoff-target-node').value || 'primary')
@@ -2322,16 +2885,24 @@ document.addEventListener('click', async (e) => {
 		$('new-effort').value = $('new-effort').value === val ? '' : val
 		return renderNewModelPickers()
 	}
-	if (t.dataset.open) return go('pane', t.dataset.open)
+	if (t.dataset.inbox !== undefined) return openInbox()
+	if (t.dataset.open) {
+		if (t.closest('#sheet-inbox')) closeSheet($('sheet-inbox'))
+		return go('pane', t.dataset.open)
+	}
 	if (t.dataset.nav) return go(t.dataset.nav)
 	if (t.dataset.action === 'new') return openNewSheet()
-	if (t.dataset.filter) {
-		S.filter = t.dataset.filter
+	if (t.dataset.clearFilters !== undefined) {
+		S.query = ''
+		S.filter = S.nodeFilter = 'all'
+		S.activity = null
+		$('search').value = ''
+		$('list').querySelector('.scroll').scrollTop = 0
 		return render()
 	}
-	if (t.dataset.group) {
-		S.group = t.dataset.group
-		for (const b of $('segments').children) b.classList.toggle('on', b === t)
+	if (t.dataset.activity !== undefined) {
+		S.activity = S.activity === t.dataset.activity ? null : (t.dataset.activity || null)
+		$('list').querySelector('.scroll').scrollTop = 0
 		return render()
 	}
 	if (t.dataset.modelSheet !== undefined) return openModelSheet()
@@ -2439,11 +3010,6 @@ document.addEventListener('keydown', (e) => {
 		}
 	}
 
-	if (e.target.classList?.contains('card') && e.target.dataset.open && (e.key === 'Enter' || e.key === ' ')) {
-		e.preventDefault()
-		return go('pane', e.target.dataset.open)
-	}
-
 	if (isEditable(e.target) || e.metaKey || e.ctrlKey || e.altKey) return
 
 	if (e.key === '/') {
@@ -2463,23 +3029,43 @@ document.addEventListener('keydown', (e) => {
 	}
 })
 
+$('group-by').addEventListener('change', (e) => {
+	S.group = e.target.value
+	render()
+})
+$('project-filter').addEventListener('change', (e) => {
+	S.filter = e.target.value
+	render()
+})
 $('search').addEventListener('input', (e) => {
 	S.query = e.target.value.trim().toLowerCase()
 	render()
 })
+$('search').addEventListener('keydown', (e) => {
+	if (e.key !== 'Enter' || e.isComposing) return
+	const firstResult = $('groups').querySelector('.card-open[data-open]')
+	if (!firstResult) return
+	e.preventDefault()
+	go('pane', firstResult.dataset.open)
+})
 
+$('ask-input').value = textDraft('ask-input')
+$('new-prompt').value = textDraft('new-prompt')
+for (const id of ['text', 'ask-input', 'new-prompt']) renderPictures(id)
+$('new-prompt').addEventListener('input', () => saveTextDraft('new-prompt', $('new-prompt').value))
 $('ask-input').addEventListener('input', () => {
 	cancelCountdown()
-	$('ask').querySelector('.go')?.classList.toggle('ready', Boolean($('ask-input').value.trim()))
+	saveTextDraft('ask-input', $('ask-input').value)
+	$('ask').querySelector('.go')?.classList.toggle('ready', Boolean($('ask-input').value.trim() || pictureDrafts.has('ask-input')))
 })
 
 $('ask').addEventListener('submit', async (e) => {
 	e.preventDefault()
 	cancelCountdown()
 	const prompt = $('ask-input').value.trim()
-	if (!prompt) return openNewSheet()
+	if (!prompt && !pictureDrafts.has('ask-input')) return openNewSheet()
 	const nodeId = launchNodeId()
-	const node = NodeManager.get(nodeId)
+	const node = NodeManager.nodes.get(nodeId)
 	const dirs = node?.state?.folders || []
 	const folder = S.launch.folder && dirs.includes(S.launch.folder) ? S.launch.folder : undefined
 	const harness = activeLaunchHarness(nodeId)
@@ -2493,8 +3079,11 @@ $('ask').addEventListener('submit', async (e) => {
 				...(S.launch.effort ? { effort: S.launch.effort } : {}),
 			},
 			nodeId,
+			'ask-input',
 		)
+		if ($('ask-input').value.trim() !== prompt) return
 		$('ask-input').value = ''
+		saveTextDraft('ask-input', '')
 		$('ask').querySelector('.go')?.classList.remove('ready')
 	} catch (error) {
 		toast(error.message)
@@ -2514,7 +3103,8 @@ $('text').addEventListener('keydown', (e) => {
 $('text').addEventListener('input', () => {
 	cancelCountdown()
 	autoGrow($('text'))
-	if (S.pane) S.drafts.set(S.pane, $('text').value)
+	if (S.pane) saveTextDraft('text', $('text').value, S.pane, activeDraftIdentity)
+	renderSubmission('text')
 })
 function autoGrow(el) {
 	el.style.height = 'auto'
@@ -2558,7 +3148,7 @@ for (const el of [$('chat'), $('term')]) {
 
 function renderNewModelPickers() {
 	const nodeId = $('new-node').value || 'primary'
-	const harness = $('new-harness').value === 'agy' && nodeHasAgy(nodeId) ? 'agy' : 'claude'
+	const harness = $('new-harness').value
 	const catalog = harnessCatalog(nodeId, harness)
 	const families = catalog.families || DEFAULT_CLAUDE_CATALOG.families
 	const chosenFamily = $('new-model').value
@@ -2570,7 +3160,7 @@ function renderNewModelPickers() {
 		)
 		.join('')
 	const selFam = chosenFamily ? findFamilyInCatalog(catalog, chosenFamily) : null
-	const validEfforts = selFam ? (selFam.fixedModelId ? [] : (selFam.efforts || []).map((e) => e.effort)) : EFFORTS
+	const validEfforts = selFam ? (selFam.fixedModelId ? [] : (selFam.efforts || []).map((e) => e.effort)) : catalog.efforts || EFFORTS
 	const effortWrap = $('new-effort-wrap')
 	if (!validEfforts.length) {
 		$('new-effort').value = ''
@@ -2588,19 +3178,45 @@ function renderNewModelPickers() {
 	}
 }
 
-function renderNewHarnessUI(nodeId) {
-	const hasAgy = nodeHasAgy(nodeId)
-	const harness = hasAgy && $('new-harness').value === 'agy' ? 'agy' : 'claude'
-	$('new-harness').value = harness
-	$('new-harness-wrap').classList.toggle('hidden', !hasAgy)
-	for (const btn of $('new-harness-bar').querySelectorAll('[data-new-harness]')) {
-		btn.classList.toggle('on', btn.dataset.newHarness === harness)
+let resumeRequest = 0
+async function loadResumeChoices() {
+	const request = ++resumeRequest
+	const picker = $('new-thread')
+	const codex = $('new-harness').value === 'codex'
+	const show = codex && $('new-resume').checked
+	$('resume-label').textContent = codex ? 'Resume a specific Codex conversation' : 'Continue the last conversation in this folder'
+	$('thread-wrap').classList.toggle('hidden', !show)
+	picker.disabled = !show
+	picker.innerHTML = '<option value="">Loading conversations…</option>'
+	if (!show) return
+	const nodeId = $('new-node').value
+	const folder = $('new-folder').value
+	try {
+		const { threads } = await api('codex-threads?folder=' + encodeURIComponent(folder), undefined, nodeId)
+		if (request !== resumeRequest) return
+		picker.replaceChildren(new Option(threads.length ? 'Choose a conversation…' : 'No recent CLI conversations here', ''))
+		for (const t of threads) {
+			const active = allSessions().some((s) => s.nodeId === nodeId && s.threadId === t.id)
+			const opt = new Option([new Date(t.at).toLocaleDateString(), t.id.slice(-6), t.title || 'Untitled', active && '(open)'].filter(Boolean).join(' · '), t.id)
+			// Two live writers must not append to the same session file.
+			opt.disabled = active
+			picker.add(opt)
+		}
+	} catch (error) {
+		if (request === resumeRequest) picker.replaceChildren(new Option(error.message, ''))
 	}
-	$('new-prompt-label').textContent = harness === 'agy' ? 'What should Gemini do?' : 'What should Claude do?'
+}
+$('new-resume').addEventListener('change', loadResumeChoices)
+$('new-folder').addEventListener('change', loadResumeChoices)
+
+function renderNewHarnessUI(nodeId) {
+	const harness = renderHarnessButtons('new', nodeId)
+	loadResumeChoices()
+	$('new-prompt-label').textContent = `What should ${HARNESS_NAMES[harness]} do?`
 	const hInfo = harnessInfo(nodeId, harness)
 	const catalog = hInfo?.catalog || DEFAULT_CLAUDE_CATALOG
 	const quotaEl = $('new-quota-hint')
-	const qHint = harness === 'agy' ? formatQuotaHint(hInfo?.usage) : null
+	const qHint = harness === 'codex' ? codexHint(hInfo) : harness === 'agy' ? formatQuotaHint(hInfo?.usage) : null
 	if (qHint) {
 		quotaEl.textContent = qHint.text
 		quotaEl.className = `quota-hint mono${qHint.level ? ` ${qHint.level}` : ''}`
@@ -2614,25 +3230,25 @@ function renderNewHarnessUI(nodeId) {
 	const selectedMode = modes.some((m) => m.id === mappedMode) ? mappedMode : modes[0]?.id || 'auto'
 	$('new-mode').innerHTML = modes.map((m) => `<option value="${esc(m.id)}" ${m.id === selectedMode ? 'selected' : ''}>${esc(m.label)}</option>`).join('')
 
-	const defaults = harness === 'agy' ? hInfo?.defaults || { label: 'Neon', effort: 'high' } : NodeManager.get(nodeId)?.state?.defaultModel || { model: 'Default', effort: 'default' }
-	$('new-model-default').textContent = `Default: ${harness === 'agy' ? defaults.displayName || defaults.label || 'Default' : defaults.model}`
+	const defaults = harness === 'codex' ? hInfo.defaults : harness === 'agy' ? hInfo?.defaults || { label: 'Neon', effort: 'high' } : NodeManager.get(nodeId)?.state?.defaultModel || { model: 'Default', effort: 'default' }
+	$('new-model-default').textContent = harness === 'codex' ? 'CLI default unless selected' : `Default: ${harness === 'agy' ? defaults.displayName || defaults.label || 'Default' : defaults.model}`
 	$('new-effort-default').textContent = `Default: ${defaults.effort || 'default'}`
 	renderNewModelPickers()
 }
 
-function populateNewForNode(nodeId) {
+function populateNewForNode(nodeId, useLaunchOverrides = false) {
 	const node = NodeManager.get(nodeId)
 	const st = node?.state
 	const folders = st?.folders || []
 	const home = st?.workRoot || ''
-	const chosen = (S.launch.folder && folders.includes(S.launch.folder) ? S.launch.folder : null) || st?.lastFolder || folders[0]
+	const chosen = (useLaunchOverrides && folders.includes(S.launch.folder) ? S.launch.folder : null) || st?.lastFolder || folders[0]
 	$('new-folder').innerHTML = folders.map((f) => `<option value="${esc(f)}" ${f === chosen ? 'selected' : ''}>${esc(f === home ? rootLabel(home) : f.replace(`${home}/`, ''))}</option>`).join('')
 	const harness = activeLaunchHarness(nodeId)
 	$('new-harness').value = harness
 	const catalog = harnessCatalog(nodeId, harness)
-	const initFam = S.launch.model ? findFamilyInCatalog(catalog, S.launch.model)?.family || '' : ''
+	const initFam = useLaunchOverrides ? findFamilyInCatalog(catalog, S.launch.model)?.family || '' : ''
 	$('new-model').value = initFam
-	$('new-effort').value = S.launch.effort || ''
+	$('new-effort').value = useLaunchOverrides ? S.launch.effort : ''
 	renderNewHarnessUI(nodeId)
 	const presets = st?.presets || []
 	const presetsEl = $('new-presets')
@@ -2661,7 +3277,7 @@ function openNewSheet() {
 		nodeWrap.classList.add('hidden')
 		$('new-node').innerHTML = `<option value="primary" selected>primary</option>`
 	}
-	populateNewForNode($('new-node').value || 'primary')
+	populateNewForNode($('new-node').value || 'primary', true)
 	$('sheet-new').classList.remove('hidden')
 	// Do not auto-pop the mobile keyboard over the model/folder pickers.
 	if (!matchMedia('(pointer: coarse)').matches) setTimeout(() => $('new-prompt').focus(), 50)
@@ -2671,6 +3287,7 @@ $('new-node').addEventListener('change', (e) => {
 	const node = NodeManager.get(e.target.value)
 	if (node && node.status === 'auth') {
 		$('sheet-new').classList.add('hidden')
+		if (node.primary) return showLogin()
 		return openNodeSheet(node)
 	}
 	populateNewForNode(e.target.value)
@@ -2679,10 +3296,12 @@ $('new-node').addEventListener('change', (e) => {
 $('new-form').addEventListener('submit', async (e) => {
 	e.preventDefault()
 	const nodeId = $('new-node').value || 'primary'
-	const harness = $('new-harness').value === 'agy' && nodeHasAgy(nodeId) ? 'agy' : 'claude'
+	const harness = $('new-harness').value
 	const catalog = harnessCatalog(nodeId, harness)
 	const rawFamily = $('new-model').value
 	const rawEffort = $('new-effort').value
+	const draft = $('new-prompt').value
+	if (harness === 'codex' && $('new-resume').checked && !$('new-thread').value) return toast('Choose a Codex conversation.')
 	let modelOut
 	let effortOut = rawEffort || undefined
 	if (rawFamily) {
@@ -2695,19 +3314,28 @@ $('new-form').addEventListener('submit', async (e) => {
 		await startSession(
 			{
 				harness,
-				prompt: $('new-prompt').value.trim(),
+				prompt: draft.trim(),
 				folder: $('new-folder').value,
 				mode: $('new-mode').value,
 				name: $('new-name').value.trim(),
 				resume: $('new-resume').checked,
+				resumeId: harness === 'codex' && $('new-resume').checked ? $('new-thread').value : undefined,
 				model: modelOut,
 				effort: effortOut,
 			},
 			nodeId,
+			'new-prompt',
 		)
+		if (S.launch.harness !== harness) {
+			S.launch.model = ''
+			S.launch.effort = ''
+		}
 		S.launch.harness = harness
 		$('sheet-new').classList.add('hidden')
+		const newerDraft = $('new-prompt').value === draft ? '' : $('new-prompt').value
 		$('new-form').reset()
+		$('new-prompt').value = newerDraft
+		saveTextDraft('new-prompt', newerDraft)
 		$('new-model').value = ''
 		$('new-effort').value = ''
 	} catch (error) {
@@ -2715,11 +3343,35 @@ $('new-form').addEventListener('submit', async (e) => {
 	}
 })
 
-function openPaneMenu() {
-	const s = byKey(S.pane)
-	if (!s) return
+let sessionMenu = null
+const sessionGroups = $('groups')
+const sessionMenuBody = $('menu-body')
+sessionMenuBody.setAttribute('role', 'dialog')
+sessionMenuBody.setAttribute('aria-modal', 'true')
+sessionMenuBody.setAttribute('aria-labelledby', 'session-menu-title')
+
+function restoreSessionMenuFocus(menu) {
+	if (!menu || topOpenSheet()) return
+	let trigger = menu.trigger
+	if (!trigger.isConnected) {
+		if (trigger.matches('.card-open')) {
+			trigger = sessionGroups.querySelector(`.card-open[data-open="${CSS.escape(menu.key)}"]`)
+		} else {
+			trigger = S.pane === menu.key ? document.querySelector('[data-pane-menu]') : null
+		}
+	}
+	if (!trigger?.getClientRects().length) trigger = $('search')
+	trigger?.focus({ preventScroll: true })
+}
+
+function openSessionMenu(key, trigger) {
+	if (topOpenSheet()) return false
+	const s = byKey(key)
+	if (!s) return false
+	sessionMenu = { key: s.key, trigger }
 	const item = (action, text, cls = '') => `<button class="menu-item ${cls}" data-menu="${action}">${text}</button>`
-	$('menu-body').innerHTML = `<h2 class="label">${esc(label(s))}${NodeManager.multi() ? ` · ${esc(s.nodeName)}` : ''}</h2>
+	sessionMenuBody.innerHTML = `<h2 class="label" id="session-menu-title">${esc(label(s))}${NodeManager.multi() ? ` · ${esc(s.nodeName)}` : ''}</h2>
+		${s.title ? `<div class="menu-task">${esc(s.title)}</div>` : ''}
 		${item('handoff', 'Hand off to another machine…')}
 		${item('pin', s.pinned ? 'Unpin' : 'Pin to the top')}
 		${s.snoozedUntil ? item('unsnooze', 'Stop snoozing') : item('snooze30', 'Snooze for 30 minutes') + item('snooze120', 'Snooze for 2 hours')}
@@ -2729,16 +3381,36 @@ function openPaneMenu() {
 		${item('kill', 'End this session', 'danger')}
 		<div class="actions"><button class="btn" data-close>Close</button></div>`
 	$('sheet-menu').classList.remove('hidden')
+	sessionMenuBody.querySelector('button').focus({ preventScroll: true })
+	return true
 }
 
-$('menu-body').addEventListener('click', async (e) => {
+sessionMenuBody.addEventListener('keydown', (e) => {
+	if (e.key !== 'Tab') return
+	const buttons = sessionMenuBody.querySelectorAll('button')
+	const first = buttons[0]
+	const last = buttons[buttons.length - 1]
+	if (e.shiftKey && e.target === first) {
+		e.preventDefault()
+		last.focus()
+	} else if (!e.shiftKey && e.target === last) {
+		e.preventDefault()
+		first.focus()
+	}
+})
+
+sessionMenuBody.addEventListener('click', async (e) => {
 	const action = e.target.closest('[data-menu]')?.dataset.menu
 	if (!action) return
-	const s = byKey(S.pane)
-	$('sheet-menu').classList.add('hidden')
-	if (!s) return
+	const menu = sessionMenu
+	const s = byKey(menu?.key)
+	closeSheet($('sheet-menu'))
+	if (!s) return toast('This session is no longer available.')
 	try {
-		if (action === 'handoff') return openHandoffSheet(s)
+		if (action === 'handoff') {
+			openHandoffSheet(s)
+			return $('handoff-targets').querySelector('button.on')?.focus({ preventScroll: true })
+		}
 		if (action === 'pin') await api('pin', { session: s.session, pinned: !s.pinned }, s.nodeId)
 		if (action === 'snooze30') await api('snooze', { session: s.session, minutes: 30 }, s.nodeId)
 		if (action === 'snooze120') await api('snooze', { session: s.session, minutes: 120 }, s.nodeId)
@@ -2747,17 +3419,20 @@ $('menu-body').addEventListener('click', async (e) => {
 		if (action === 'release') await api('release', { pane: s.paneId }, s.nodeId)
 		if (action === 'rename') return openRenameSheet(s)
 		if (action === 'kill') {
-			const ok = await openConfirm({
+			const confirmation = openConfirm({
 				title: `End ${label(s)}?`,
-				message: 'Claude stops and the terminal closes. "Continue the last conversation" in New brings the conversation back.',
+				message: `This stops the process and closes the terminal on ${s.nodeName}.`,
 				okLabel: 'End session',
 				danger: true,
 			})
+			$('confirm-cancel').focus({ preventScroll: true })
+			const ok = await confirmation
+			restoreSessionMenuFocus(menu)
 			if (!ok) return
 			await api('kill', { pane: s.paneId }, s.nodeId)
-			go('list')
+			if (S.pane === s.key) go('list')
 		}
-		S.termText = null
+		if (S.pane === s.key) S.termText = null
 		await NodeManager.refreshState(NodeManager.get(s.nodeId))
 		tick()
 	} catch (error) {
@@ -2765,9 +3440,134 @@ $('menu-body').addEventListener('click', async (e) => {
 	}
 })
 
+function sessionCardButton(target) {
+	return target?.closest('.card-open[data-open]')
+}
+
+let sessionHold = null
+let heldSessionClick = null
+
+function cancelSessionHold() {
+	if (!sessionHold) return
+	clearTimeout(sessionHold.timer)
+	sessionHold = null
+}
+
+sessionGroups.addEventListener('pointerdown', (e) => {
+	if (!e.isPrimary || e.button !== 0 || (e.pointerType !== 'touch' && e.pointerType !== 'pen')) return
+	const trigger = sessionCardButton(e.target)
+	if (!trigger || topOpenSheet()) return
+	const { clientX: x, clientY: y, pointerId } = e
+	const key = trigger.dataset.open
+	const timer = setTimeout(() => {
+		sessionHold = null
+		// Live updates can replace or move the button during the hold.
+		const current = sessionCardButton(document.elementFromPoint(x, y))
+		if (current?.dataset.open !== key || !sessionGroups.contains(current)) return
+		if (openSessionMenu(key, current)) heldSessionClick = { pointerId, until: Infinity }
+	}, 500)
+	sessionHold = { pointerId, x, y, timer }
+})
+
+document.addEventListener('pointerdown', () => {
+	cancelSessionHold()
+	heldSessionClick = null
+}, true)
+document.addEventListener('pointermove', (e) => {
+	const hold = sessionHold
+	if (hold?.pointerId === e.pointerId && Math.hypot(e.clientX - hold.x, e.clientY - hold.y) > 10) cancelSessionHold()
+}, { passive: true })
+for (const event of ['pointerup', 'pointercancel']) {
+	document.addEventListener(event, (e) => {
+		if (sessionHold?.pointerId === e.pointerId) cancelSessionHold()
+		if (heldSessionClick?.pointerId === e.pointerId) heldSessionClick.until = performance.now() + 750
+	}, true)
+}
+document.addEventListener('scroll', cancelSessionHold, { capture: true, passive: true })
+window.addEventListener('blur', cancelSessionHold)
+window.addEventListener('click', (e) => {
+	// The browser may still synthesize a click on release after a completed hold.
+	// A new pointerdown clears this guard so a deliberate menu tap works immediately.
+	if (!heldSessionClick || e.detail === 0 || performance.now() > heldSessionClick.until) return
+	heldSessionClick = null
+	e.preventDefault()
+	e.stopImmediatePropagation()
+}, true)
+
+sessionGroups.addEventListener('contextmenu', (e) => {
+	const trigger = sessionCardButton(e.target)
+	if (!trigger) return
+	e.preventDefault()
+	if (e.pointerType === 'touch' || e.sourceCapabilities?.firesTouchEvents || sessionHold || topOpenSheet()) return
+	openSessionMenu(trigger.dataset.open, trigger)
+})
+
+sessionGroups.addEventListener('keydown', (e) => {
+	const trigger = sessionCardButton(e.target)
+	if (!trigger || e.isComposing || e.altKey || e.ctrlKey || e.metaKey) return
+	if (e.key !== 'ContextMenu' && !(e.shiftKey && e.key === 'F10')) return
+	e.preventDefault()
+	openSessionMenu(trigger.dataset.open, trigger)
+})
+
 // ---------- cross-machine session handoff sheet
 
 const handoffCtx = { source: null, data: null, loading: false, reqId: 0 }
+
+// Check each checkout on its own machine. Only compare the two results here.
+function handoffAllowed(source, node) {
+	if (!source || !node || node.status !== 'online') return false
+	const role = node.state?.node?.role || node.role
+	return role !== 'prs' || (source.nodeRole !== 'ops' && handoffCtx.data?.sourceRole !== 'ops')
+}
+async function checkHandoff(source, target, folder) {
+	if (!handoffAllowed(source, target)) throw new Error('This handoff route is unavailable.')
+	const [from, to] = await Promise.all([
+		api('handoff-check', { pane: source.paneId, created: source.created }, source.nodeId),
+		api('handoff-check', { folder }, target.id),
+	])
+	if (from.role === 'ops' && to.role === 'prs') throw new Error('Operations sessions cannot be sent to a development sandbox.')
+	const notes = []
+	if (to.role === 'prs' && from.role !== 'prs') notes.push('Only send development work. Keep operations, production and customer data off this machine.')
+	if (from.git.isRepo || to.git.isRepo) {
+		if (!from.git.isRepo || !to.git.isRepo) notes.push('Only one folder is a Git checkout.')
+		else {
+			if (!from.git.repo || !to.git.repo) notes.push('Repository identity could not be verified.')
+			else if (from.git.repo !== to.git.repo) notes.push('These folders have different Git origins.')
+			if (from.git.branch !== to.git.branch) notes.push('Branch differs (' + (from.git.branch || 'unknown') + ' → ' + (to.git.branch || 'unknown') + ').')
+			if (!from.git.head || from.git.head !== to.git.head) notes.push('The destination is not at the source commit.')
+			if (!from.git.hasUpstream) notes.push('The source branch has no upstream.')
+		}
+		if (from.git.unpushedCount) notes.push(from.git.unpushedCount + ' source commits have not been pushed.')
+		if (from.git.dirtyCount) notes.push('Uncommitted source edits will stay on the original machine.')
+		if (to.git.dirtyCount) notes.push('The destination has ' + to.git.dirtyCount + ' changed files.')
+	} else if (source.project !== folder.split('/').at(-1)) notes.push('Neither folder is a Git checkout. Confirm the target folder.')
+	if (!notes.length) return true
+	return openConfirm({ title: 'Review handoff to ' + NodeManager.displayName(target), message: [folder, ...notes].join('\n\n'), okLabel: 'Continue handoff' })
+}
+
+async function finishHandoff(src, node, result, closeOriginal) {
+	const key = node.id + ':' + result.pane
+	const check = () => api('handoff-ready', { pane: result.pane, harness: result.harness, name: result.name }, node.id)
+	let ready = false
+	for (let i = 0; i < 8; i++) {
+		await new Promise((resolve) => setTimeout(resolve, 750))
+		const live = await check()
+		if (live.ready && ready) break
+		ready = live.ready
+		if (i === 7) throw new Error('Could not verify startup. Check the new pane. The original is still open.')
+	}
+	if (!closeOriginal || S.pane !== key || topOpenSheet()) return toast('Destination running. Original session kept open.')
+	if (!await openConfirm({
+		title: 'End the original session?',
+		message: result.name + ' is running on ' + NodeManager.displayName(node) + '. Close ' + label(src) + ' on ' + src.nodeName + ' only if the new session has what you need.',
+		okLabel: 'End original', danger: true,
+	})) return
+	if (S.pane !== key || !(await check()).ready) throw new Error('Destination changed. Original session kept open.')
+	await api('kill', { pane: src.paneId, created: src.created, session: src.session }, src.nodeId)
+	await NodeManager.refreshState(NodeManager.get(src.nodeId))
+	toast('Handoff complete. Original session closed.')
+}
 
 function updateHandoffWarnings() {
 	const targetNode = NodeManager.get($('handoff-target-node').value)
@@ -2783,8 +3583,10 @@ function updateHandoffWarnings() {
 	} else {
 		gitEl.classList.add('hidden')
 	}
-	if (targetNode && targetNode.id !== handoffCtx.source?.nodeId) {
-		trustEl.textContent = `The brief leaves this machine for ${NodeManager.displayName(targetNode)}. Review it for secrets first.`
+	const srcRole = data?.sourceRole || NodeManager.get(handoffCtx.source?.nodeId)?.state?.node?.role || ''
+	const dstRole = targetNode?.state?.node?.role || ''
+	if (targetNode && targetNode.id !== handoffCtx.source?.nodeId && dstRole === 'prs' && (srcRole === 'ops' || srcRole === 'local')) {
+		trustEl.textContent = `${NodeManager.displayName(targetNode)} is a non-prod dev sandbox. Review the brief so no customer PII or prod credentials cross over.`
 		trustEl.classList.remove('hidden')
 	} else {
 		trustEl.classList.add('hidden')
@@ -2792,13 +3594,13 @@ function updateHandoffWarnings() {
 }
 
 function updateHandoffEffortOptions(targetNodeId) {
-	const harness = $('handoff-harness').value === 'agy' && nodeHasAgy(targetNodeId) ? 'agy' : 'claude'
+	const harness = $('handoff-harness').value
 	const hInfo = harnessInfo(targetNodeId, harness)
 	const catalog = hInfo?.catalog || DEFAULT_CLAUDE_CATALOG
-	const defaults = harness === 'agy' ? hInfo?.defaults || { effort: 'high' } : NodeManager.get(targetNodeId)?.state?.defaultModel || { effort: 'default' }
+	const defaults = harness === 'codex' ? hInfo.defaults : harness === 'agy' ? hInfo?.defaults || { effort: 'high' } : NodeManager.get(targetNodeId)?.state?.defaultModel || { effort: 'default' }
 	const chosenFam = $('handoff-model').value
 	const fam = chosenFam ? findFamilyInCatalog(catalog, chosenFam) : null
-	const validEfforts = fam ? (fam.fixedModelId ? [] : (fam.efforts || []).map((e) => e.effort)) : EFFORTS
+	const validEfforts = fam ? (fam.fixedModelId ? [] : (fam.efforts || []).map((e) => e.effort)) : catalog.efforts || EFFORTS
 	const wrap = $('handoff-effort-wrap')
 	if (!validEfforts.length) {
 		wrap.classList.add('hidden')
@@ -2815,17 +3617,11 @@ function updateHandoffEffortOptions(targetNodeId) {
 }
 
 function populateHandoffHarness(targetNodeId) {
-	const hasAgy = nodeHasAgy(targetNodeId)
-	const harness = hasAgy && $('handoff-harness').value === 'agy' ? 'agy' : 'claude'
-	$('handoff-harness').value = harness
-	$('handoff-harness-wrap').classList.toggle('hidden', !hasAgy)
-	for (const btn of $('handoff-harness-bar').querySelectorAll('[data-handoff-harness]')) {
-		btn.classList.toggle('on', btn.dataset.handoffHarness === harness)
-	}
+	const harness = renderHarnessButtons('handoff', targetNodeId)
 	const hInfo = harnessInfo(targetNodeId, harness)
 	const catalog = hInfo?.catalog || DEFAULT_CLAUDE_CATALOG
 	const quotaEl = $('handoff-quota-hint')
-	const qHint = harness === 'agy' ? formatQuotaHint(hInfo?.usage) : null
+	const qHint = harness === 'codex' ? codexHint(hInfo) : harness === 'agy' ? formatQuotaHint(hInfo?.usage) : null
 	if (qHint) {
 		quotaEl.textContent = qHint.text
 		quotaEl.className = `quota-hint mono${qHint.level ? ` ${qHint.level}` : ''}`
@@ -2839,7 +3635,7 @@ function populateHandoffHarness(targetNodeId) {
 	const selectedMode = modes.some((m) => m.id === mappedMode) ? mappedMode : modes[0]?.id || 'auto'
 	$('handoff-mode').innerHTML = modes.map((m) => `<option value="${esc(m.id)}" ${m.id === selectedMode ? 'selected' : ''}>${esc(m.label)}</option>`).join('')
 
-	const defaults = harness === 'agy' ? hInfo?.defaults || { displayName: 'Neon', label: 'Neon', effort: 'high' } : NodeManager.get(targetNodeId)?.state?.defaultModel || { model: 'Default', effort: 'default' }
+	const defaults = harness === 'codex' ? hInfo.defaults : harness === 'agy' ? hInfo?.defaults || { displayName: 'Neon', label: 'Neon', effort: 'high' } : NodeManager.get(targetNodeId)?.state?.defaultModel || { model: 'Default', effort: 'default' }
 	const families = catalog.families || DEFAULT_CLAUDE_CATALOG.families
 	const srcMatchesHarness = (handoffCtx.data?.sourceHarness || handoffCtx.source?.harness || 'claude') === harness
 	const curModelFam = srcMatchesHarness && handoffCtx.data?.model ? findFamilyInCatalog(catalog, handoffCtx.data.model)?.family || '' : ''
@@ -2850,8 +3646,8 @@ function populateHandoffHarness(targetNodeId) {
 }
 
 function populateHandoffTarget(targetNodeId) {
-	const node = NodeManager.get(targetNodeId) || NodeManager.all()[0]
-	if (!node) return
+	const node = NodeManager.nodes.get(targetNodeId)
+	if (!handoffAllowed(handoffCtx.source, node)) return
 	$('handoff-target-node').value = node.id
 	for (const btn of $('handoff-targets').querySelectorAll('.handoff-target')) {
 		btn.classList.toggle('on', btn.dataset.handoffTarget === node.id)
@@ -2869,9 +3665,6 @@ function populateHandoffTarget(targetNodeId) {
 	$('handoff-folder').innerHTML = folders.length
 		? folders.map((f) => `<option value="${esc(f)}" ${f === matched ? 'selected' : ''}>${esc(f === root ? rootLabel(root) : f.replace(`${root}/`, ''))}</option>`).join('')
 		: '<option value="">Default folder</option>'
-	const curTargetHarness = $('handoff-harness').value
-	if (!nodeHasAgy(node.id)) $('handoff-harness').value = 'claude'
-	else if (!curTargetHarness) $('handoff-harness').value = handoffCtx.source?.harness === 'agy' ? 'agy' : 'claude'
 	populateHandoffHarness(node.id)
 	const submit = $('handoff-submit')
 	submit.textContent = `Hand off to ${NodeManager.displayName(node)} →`
@@ -2895,7 +3688,7 @@ async function loadHandoffBrief(mode = 'ai') {
 		$('handoff-prompt').value = data.brief || ''
 		if (!$('handoff-name').value.trim() && data.suggestedName) $('handoff-name').value = data.suggestedName
 		const targetNodeId = $('handoff-target-node').value || 'primary'
-		const targetHarness = $('handoff-harness').value === 'agy' && nodeHasAgy(targetNodeId) ? 'agy' : 'claude'
+		const targetHarness = $('handoff-harness').value
 		if ((data.sourceHarness || 'claude') === targetHarness) {
 			const cat = harnessCatalog(targetNodeId, targetHarness)
 			const fam = data.model ? findFamilyInCatalog(cat, data.model)?.family : ''
@@ -2935,9 +3728,10 @@ function openHandoffSheet(s, preferredTargetId = null) {
 	$('handoff-kill-source').checked = false
 	$('handoff-git-warn').classList.add('hidden')
 	$('handoff-trust-warn').classList.add('hidden')
-	$('handoff-harness').value = s.harness === 'agy' ? 'agy' : 'claude'
-	const onlineNodes = NodeManager.all().filter((n) => n.authed && n.online && n.state)
-	const candidates = onlineNodes.length ? onlineNodes : NodeManager.all()
+	$('handoff-harness').value = s.harness
+	const onlineNodes = NodeManager.online()
+	const candidates = onlineNodes.filter((n) => handoffAllowed(s, n))
+	if (!candidates.length) return toast('No eligible machine is online.')
 	// Prefer a different machine first
 	const orderedTargets = [...candidates].sort((a, b) => (a.id === s.nodeId) - (b.id === s.nodeId))
 	const chosen = (preferredTargetId && orderedTargets.find((n) => n.id === preferredTargetId)) || orderedTargets[0]
@@ -2967,7 +3761,7 @@ $('handoff-form').addEventListener('submit', async (e) => {
 	const prompt = $('handoff-prompt').value.trim()
 	if (!targetNodeId) return toast('Pick a target machine.')
 	if (!prompt) return toast('Handoff brief is empty.')
-	const harness = $('handoff-harness').value === 'agy' && nodeHasAgy(targetNodeId) ? 'agy' : 'claude'
+	const harness = $('handoff-harness').value
 	const catalog = harnessCatalog(targetNodeId, harness)
 	const rawFam = $('handoff-model').value
 	const rawEff = $('handoff-effort').value
@@ -2986,11 +3780,19 @@ $('handoff-form').addEventListener('submit', async (e) => {
 	try {
 		const killSource = $('handoff-kill-source').checked
 		const src = handoffCtx.source
-		await startSession(
+		const target = NodeManager.nodes.get(targetNodeId)
+		const folder = $('handoff-folder').value
+		submit.textContent = 'Checking destination…'
+		if (!await checkHandoff(src, target, folder)) return
+		if (harness !== $('handoff-harness').value || src !== handoffCtx.source || $('sheet-handoff').classList.contains('hidden') || target !== NodeManager.nodes.get($('handoff-target-node').value) ||
+			folder !== $('handoff-folder').value || prompt !== $('handoff-prompt').value.trim() || !handoffAllowed(src, target)) return toast('Handoff changed. Review and try again.')
+		submit.textContent = 'Starting session…'
+		const result = await startSession(
 			{
 				harness,
 				prompt,
-				folder: $('handoff-folder').value || undefined,
+				folder,
+				handoffRole: src.nodeRole,
 				mode: $('handoff-mode').value,
 				name: $('handoff-name').value.trim() || undefined,
 				model: modelOut,
@@ -2999,11 +3801,7 @@ $('handoff-form').addEventListener('submit', async (e) => {
 			targetNodeId,
 		)
 		$('sheet-handoff').classList.add('hidden')
-		if (killSource && src) {
-			await api('kill', { pane: src.paneId }, src.nodeId).catch(() => {})
-			await NodeManager.refreshState(NodeManager.get(src.nodeId))
-		}
-		toast(`Handed off to ${NodeManager.displayName(NodeManager.get(targetNodeId))}`)
+		await finishHandoff(src, target, result, killSource)
 	} catch (error) {
 		toast(error.message)
 	} finally {
@@ -3014,8 +3812,23 @@ $('handoff-form').addEventListener('submit', async (e) => {
 
 // ---------- voice: inline thumb-zone voice bar, 5-bar RMS meter, tap or hold-to-talk, voiceio + Whisper fallback
 
-let voiceState = 'idle' // 'idle' | 'listening' | 'transcribing'
+let voiceState = 'idle' // 'idle' | 'requesting' | 'listening' | 'transcribing'
 let activeVoice = null
+
+function leaveVoiceRoute() {
+	cancelCountdown()
+	if (!activeVoice) return
+	activeVoice.leftRoute = true
+	showVoiceBar(activeVoice.target, 'idle')
+	stopVoice()
+}
+
+function voiceContextMatches(ctx) {
+	if (ctx.leftRoute || ctx.hash !== location.hash) return false
+	if (ctx.target.id === 'ask-input') return ctx.launchNodeId === launchNodeId()
+	if (ctx.target.id === 'text') return ctx.paneKey === S.pane
+	return true
+}
 
 function voiceContainers(target) {
 	if (target.id === 'text') return { bar: $('pane-voice-bar'), replace: $('composer') }
@@ -3063,16 +3876,42 @@ function cancelVoice() {
 async function startVoice(target, button, { holdMode = false } = {}) {
 	if (voiceState === 'transcribing') return toast('Still transcribing…')
 	if (voiceState === 'listening') return stopVoice()
+	if (voiceState === 'requesting') return
 	if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
 		target.focus()
 		return toast('This browser cannot record. Use the microphone on your keyboard.')
 	}
 	cancelCountdown()
+	const pane = parsePaneKey(S.pane)
+	const nodeId = target.id === 'handoff-prompt' ? handoffCtx.source?.nodeId : pane?.nodeId || 'primary'
+	const node = NodeManager.get(nodeId)
+	if (node?.id !== nodeId) return toast('The transcription machine is unavailable.')
+	const ctx = {
+		target,
+		paneKey: pane?.key,
+		draftIdentity: target.id === 'text' ? activeDraftIdentity : null,
+		promptFingerprint: target.id === 'text' ? byKey(pane?.key)?.prompt?.fingerprint : undefined,
+		hash: location.hash,
+		launchNodeId: target.id === 'ask-input' ? launchNodeId() : null,
+		handoffSource: target.id === 'handoff-prompt' ? handoffCtx.source : null,
+		cancelled: false,
+		holdMode,
+	}
+	activeVoice = ctx
+	voiceState = 'requesting'
 	let stream
 	try {
 		stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } })
 	} catch {
+		activeVoice = null
+		voiceState = 'idle'
 		return toast('Allow the microphone for this site: Chrome → ⋮ → Settings → Site settings → Microphone.')
+	}
+	if (!voiceContextMatches(ctx) || ctx.cancelled) {
+		stream.getTracks().forEach((track) => track.stop())
+		activeVoice = null
+		voiceState = 'idle'
+		return
 	}
 	navigator.vibrate?.(25)
 	const mimeType = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4'].find((type) => MediaRecorder.isTypeSupported(type))
@@ -3090,8 +3929,7 @@ async function startVoice(target, button, { holdMode = false } = {}) {
 	let quietSince = started
 	let noiseSamples = []
 	let noiseFloor = 0.008
-	const ctx = { recorder, target, button, cancelled: false, holdMode }
-	activeVoice = ctx
+	ctx.recorder = recorder
 	voiceState = 'listening'
 	button.classList.add('on')
 	showVoiceBar(target, 'listening', 0)
@@ -3153,11 +3991,10 @@ async function startVoice(target, button, { holdMode = false } = {}) {
 			return toast('I did not hear anything. Tap or hold the microphone and speak.')
 		}
 		voiceState = 'transcribing'
-		showVoiceBar(target, 'transcribing')
+		if (!ctx.leftRoute) showVoiceBar(target, 'transcribing')
 		try {
 			const blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' })
-			const targetNodeId = S.view === 'pane' && S.pane ? parsePaneKey(S.pane).nodeId : 'primary'
-			const node = NodeManager.get(targetNodeId)
+			if (NodeManager.get(node.id) !== node) throw new Error('The transcription machine changed. Record again.')
 			const headers = { 'content-type': blob.type, 'x-board': '1' }
 			if (!node.primary && node.token) headers.authorization = `Bearer ${node.token}`
 			const res = await fetch(NodeManager.apiUrl(node, `transcribe?lang=${encodeURIComponent(settings.lang)}`), {
@@ -3168,18 +4005,29 @@ async function startVoice(target, button, { holdMode = false } = {}) {
 			})
 			const data = await res.json().catch(() => ({ error: 'The board did not answer. Try again.' }))
 			if (!res.ok) throw new Error(data.error)
+			if (!S.authed) return
 			const spoken = (data.text || '').trim()
 			if (!spoken) return toast('I could not make out any words. Try again.')
 			if (data.fallback) toast('voiceio offline — used local Whisper')
+			if (target.id === 'text' && (S.pane !== ctx.paneKey || (ctx.draftIdentity && activeDraftIdentity !== ctx.draftIdentity))) {
+				const drafts = ctx.draftIdentity ? savedTextDrafts : S.drafts
+				const before = drafts.get(ctx.draftIdentity || ctx.paneKey)?.text.trim()
+				saveTextDraft('text', [before, spoken].filter(Boolean).join(' '), ctx.paneKey, ctx.draftIdentity)
+				return toast('Voice saved to the original session draft')
+			}
+			if (ctx.handoffSource && handoffCtx.source !== ctx.handoffSource) return toast('Handoff changed during transcription')
 			const before = target.value.trim()
 			target.value = [before, spoken].filter(Boolean).join(' ')
 			if (target.id === 'text') {
 				autoGrow(target)
-				if (S.pane) S.drafts.set(S.pane, target.value)
-			} else if (target.id === 'ask-input') {
-				$('ask').querySelector('.go')?.classList.toggle('ready', Boolean(target.value.trim()))
+				if (ctx.paneKey) saveTextDraft('text', target.value, ctx.paneKey)
+				renderSubmission('text')
+			} else if (['ask-input', 'new-prompt'].includes(target.id)) {
+				saveTextDraft(target.id, target.value)
+				if (target.id === 'ask-input') renderPictures(target.id)
 			}
-			afterSpeech(target, spoken, before)
+			showVoiceBar(target, 'idle')
+			if (voiceContextMatches(ctx)) afterSpeech(ctx, spoken, before)
 		} catch (error) {
 			toast(error.message)
 		} finally {
@@ -3202,11 +4050,12 @@ document.addEventListener('pointerdown', (e) => {
 	if (!target) return
 	if (voiceState === 'listening') return stopVoice()
 	if (voiceState === 'transcribing') return toast('Still transcribing…')
+	if (voiceState === 'requesting') return
 	const downAt = performance.now()
 	micHold = { btn, target, downAt, holdTimer: null }
 	startVoice(target, btn, { holdMode: false })
 	micHold.holdTimer = setTimeout(() => {
-		if (micHold && activeVoice && voiceState === 'listening') {
+		if (micHold && activeVoice) {
 			activeVoice.holdMode = true
 			navigator.vibrate?.(15)
 		}
@@ -3218,6 +4067,7 @@ for (const ev of ['pointerup', 'pointercancel']) {
 		clearTimeout(micHold.holdTimer)
 		const held = performance.now() - micHold.downAt >= 350
 		micHold = null
+		if (held && voiceState === 'requesting') activeVoice.cancelled = true
 		if (held && voiceState === 'listening' && activeVoice?.holdMode) {
 			stopVoice()
 		}
@@ -3246,10 +4096,13 @@ function voiceCommand(text, where) {
 
 	// Approve / decline / option in pane
 	if (where === 'pane' && s?.status === 'needs-you' && s.prompt) {
-		if (/^(yes|yeah|yep|approve|approve it|allow|allow it|accept|ok|okay|go ahead|do it)$/.test(n)) return ['Approved', () => answer(s.key, s.prompt.options[0].key, s.prompt.fingerprint)]
-		if (/^(no|nope|deny|reject|decline|don't)$/.test(n)) {
-			const rejectOpt = s.prompt.options.find((o) => o.key === 'n')
-			return ['Declined', () => (rejectOpt ? answer(s.key, rejectOpt.key, s.prompt.fingerprint) : pressKey('esc'))]
+		const permission = permissionOptions(s.prompt)
+		const approves = /^(yes|yeah|yep|approve|approve it|allow|allow it|accept|ok|okay|go ahead|do it)$/.test(n)
+		const declines = /^(no|nope|deny|reject|decline|don't)$/.test(n)
+		if (approves || declines) {
+			if (!permission) return ['Say the option number or tap a choice.', () => {}]
+			const option = approves ? permission.allow : permission.deny
+			return [option.label + '…', () => answer(s.key, option.key, s.prompt.fingerprint)]
 		}
 		const option = n.match(/^(?:option|number|choice)\s+(\w+)$/)
 		const key = option && (WORD_NUMBERS[option[1]] || option[1])
@@ -3259,11 +4112,12 @@ function voiceCommand(text, where) {
 	// List-level instant approve when 1 session needs you
 	if (where === 'list' && /^(approve|approve it|yes)$/.test(n)) {
 		const needs = ordered(allSessions()).filter(isNeeds)
-		if (needs.length === 1 && needs[0].prompt?.options?.[0]) {
+		if (needs.length === 1) {
 			const t = needs[0]
-			return [`Approved ${label(t)}`, () => answer(t.key, t.prompt.options[0].key, t.prompt.fingerprint)]
+			const permission = permissionOptions(t.prompt)
+			if (permission) return [`Allowing ${label(t)}…`, () => answer(t.key, permission.allow.key, t.prompt.fingerprint)]
 		}
-		if (needs.length > 1) return [`Opened ${label(needs[0])}`, () => go('pane', needs[0].key)]
+		if (needs.length) return [`Opening ${label(needs[0])}`, () => go('pane', needs[0].key)]
 	}
 
 	// Pane interrupt, mode, slash shortcuts
@@ -3330,7 +4184,7 @@ function voiceCommand(text, where) {
 	if (/^(previous|prev|previous session)$/.test(n)) return ['Previous session', () => switchBy(-1)]
 	if (/^(back|go back|home|sessions|show all)$/.test(n)) return ['Sessions', () => go('list')]
 	if (/^(all machines|show all machines)$/.test(n)) {
-		return ['All machines', () => { S.nodeFilter = 'all'; S.launch.nodeId = null; go('list'); render() }]
+		return ['All machines', () => { S.nodeFilter = 'all'; selectLaunchNode(null); go('list'); render() }]
 	}
 
 	// Spawn on specific machine from list ("on server check disk usage", "start on sandbox fix tests")
@@ -3354,7 +4208,7 @@ function voiceCommand(text, where) {
 				`Machine: ${NodeManager.displayName(node)}`,
 				() => {
 					S.nodeFilter = node.id
-					S.launch.nodeId = node.id
+					selectLaunchNode(node.id)
 					if (S.view !== 'list') go('list')
 					render()
 				},
@@ -3378,22 +4232,39 @@ function findSession(query) {
 	return best?.s || null
 }
 
-function afterSpeech(target, spoken, before) {
+function afterSpeech(ctx, spoken, before) {
+	const { target } = ctx
 	const where = target.id === 'text' ? 'pane' : 'list'
 	const isFormTextarea = target.id === 'new-prompt' || target.id === 'handoff-prompt'
+	if (where === 'pane' && ctx.promptFingerprint !== byKey(ctx.paneKey)?.prompt?.fingerprint) {
+		target.focus()
+		return toast('The pending question changed. Voice saved as a draft.')
+	}
 	const command = isFormTextarea ? null : voiceCommand(spoken, where)
 	if (command) {
 		target.value = before
 		if (target.id === 'text') {
 			autoGrow(target)
-			if (S.pane) S.drafts.set(S.pane, before)
+			if (S.pane) saveTextDraft('text', before, S.pane, activeDraftIdentity)
+			renderSubmission('text')
+		} else if (target.id === 'ask-input') {
+			saveTextDraft(target.id, before)
+			renderPictures(target.id)
 		}
 		navigator.vibrate?.([20, 30, 20])
 		toast(command[0])
 		return command[1]()
 	}
-	if (!settings.autoSend || isFormTextarea) return target.focus()
-	startCountdown(target.id === 'text' ? () => sendReply() : () => $('ask').requestSubmit(), target.id === 'text' ? 'Sending' : 'Starting', where)
+	if (!settings.autoSend || isFormTextarea || pictureDrafts.has(pictureKey(target.id))) return target.focus()
+	const send = () => {
+		if (!voiceContextMatches(ctx) || pictureDrafts.has(pictureKey(target.id))) return
+		if (where === 'pane') {
+			if (ctx.promptFingerprint !== byKey(ctx.paneKey)?.prompt?.fingerprint) return toast('The pending question changed. Voice saved as a draft.')
+			return sendReply()
+		}
+		return $('ask').requestSubmit()
+	}
+	startCountdown(send, where === 'pane' ? 'Sending' : 'Starting', where)
 }
 
 function activeSendbar(where) {
@@ -3439,7 +4310,7 @@ async function enablePush() {
 	const { publicKey } = await api('push/key', undefined, 'primary')
 	const subscription = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: Uint8Array.from(atob(publicKey.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0)) })
 	const json = subscription.toJSON()
-	await Promise.allSettled(NodeManager.authed().map((n) => api('push/subscribe', { subscription: json }, n.id)))
+	await Promise.allSettled(NodeManager.authed().map((n) => api('push/subscribe', { subscription: json, nodeId: n.id }, n.id)))
 	toast('Notifications are on for this device.')
 }
 
@@ -3453,19 +4324,17 @@ async function disablePush() {
 }
 
 // The server drops a subscription that its push service refuses; send ours again on each start.
-async function resyncPush() {
+async function resyncPush(nodes = NodeManager.authed()) {
 	const subscription = await pushSubscription().catch(() => null)
 	if (!subscription) return
 	const json = subscription.toJSON()
-	await Promise.allSettled(NodeManager.authed().map((n) => api('push/subscribe', { subscription: json }, n.id)))
+	await Promise.allSettled(nodes.map((n) => api('push/subscribe', { subscription: json, nodeId: n.id }, n.id)))
 }
 
 if ('serviceWorker' in navigator) {
 	navigator.serviceWorker.register('sw.js').catch(() => {})
 	navigator.serviceWorker.addEventListener('message', (e) => {
-		if (!e.data?.open) return
-		const nodeMatch = e.data.node ? NodeManager.all().find((n) => NodeManager.displayName(n) === e.data.node || n.id === e.data.node) : null
-		go('pane', nodeMatch ? `${nodeMatch.id}:${e.data.open}` : e.data.open)
+		if (e.data?.open && e.data.nodeId) go('pane', e.data.nodeId + ':' + e.data.open)
 	})
 }
 
@@ -3604,6 +4473,10 @@ async function renderSettings() {
 	const standalone = matchMedia('(display-mode: standalone)').matches
 	const toggle = (id, title, hint, on) => `<div class="setting"><div class="txt">${title}<small>${hint}</small></div><label class="switch"><input type="checkbox" id="${id}" ${on ? 'checked' : ''}><span></span></label></div>`
 	$('settings-body').innerHTML = `
+		<div class="section"><h2 class="label">Appearance</h2></div>
+		<div class="segments wide" role="group" aria-label="Appearance">
+			${Object.entries(THEMES).map(([key, label]) => `<button type="button" data-theme-choice="${key}" class="${settings.theme === key ? 'on' : ''}" aria-pressed="${settings.theme === key}">${label}</button>`).join('')}
+		</div>
 		<div class="section"><h2 class="label">Machines</h2></div>
 		<div id="machines"></div>
 		<div class="actions" style="margin-top:0;margin-bottom:16px"><button type="button" class="btn wide" id="add-machine">+ Add machine</button></div>
@@ -3613,7 +4486,7 @@ async function renderSettings() {
 			<div class="setting"><div class="txt">This device<small>${pushText}${primary.state ? ` · ${primary.state.pushDevices} device${primary.state.pushDevices === 1 ? '' : 's'} on primary` : ''}</small></div>
 				${pushSupported && permission !== 'denied' ? `<button class="btn small ${subscription ? '' : 'primary'}" id="push-toggle">${subscription ? 'Turn off' : 'Turn on'}</button>` : ''}</div>
 			${subscription ? '<div class="setting"><div class="txt">Test<small>Sends one notification to every device that is on.</small></div><button class="btn small" id="push-test">Send a test</button></div>' : ''}
-			${toggle('notify-needs', 'When a session needs you', 'A question or a permission prompt. Android shows a button for the first answer.', notify.needsYou)}
+			${toggle('notify-needs', 'When a session needs you', 'A question or a permission prompt. Open the session to review choices. Simple confirmations on the primary machine can be answered directly.', notify.needsYou)}
 			${toggle('notify-done', 'When a long task finishes', 'After 20 seconds or more of work.', notify.done)}
 		</div>
 		<div class="section"><h2 class="label">Voice</h2></div>
@@ -3692,13 +4565,15 @@ function renderMachines() {
 		.map((node) => {
 			const h = node.state?.health
 			const nSessions = node.state?.sessions?.length ?? 0
+			const codex = node.state?.harnesses?.codex
+			const codexLabel = codex?.installed ? (codex.signedIn ? 'Codex · ChatGPT subscription' : 'Codex · run codex login on this machine') : ''
 			const sub = h
 				? `${esc(h.host)} · Up ${Math.floor(h.uptime / 86400)} d ${Math.floor((h.uptime % 86400) / 3600)} h · ${nSessions} terminals`
 				: node.primary
 					? 'This origin'
 					: esc(node.url)
 			const actions = node.primary
-				? ''
+				? (node.status === 'auth' ? '<button type="button" class="btn small primary" data-primary-login>Log in</button>' : '')
 				: `<div class="machine-actions">
 						<button type="button" class="btn small ${node.status === 'auth' ? 'primary' : ''}" data-node-reauth="${esc(node.id)}">${node.status === 'auth' ? 'Log in' : 'Re-auth'}</button>
 						<button type="button" class="btn small" data-node-test="${esc(node.id)}">Test</button>
@@ -3718,6 +4593,7 @@ function renderMachines() {
 						<span class="mono" style="margin-left:auto;font-size:11px;color:var(--muted)">${statusText[node.status] || node.status}${node.sseConnected ? ' · SSE' : ''}</span>
 					</div>
 					<small>${sub}${!node.primary && h ? ` · ${esc(node.url)}` : ''}</small>
+					${codexLabel ? `<small>${codexLabel}</small>` : ''}
 					${actions}
 				</div></div>
 				${bars}
@@ -3732,6 +4608,16 @@ $('settings-body').addEventListener('click', async (e) => {
 	if (!btn) return
 	const id = btn.id
 	try {
+		if (btn.dataset.themeChoice) {
+			settings.theme = btn.dataset.themeChoice
+			applyTheme(settings.theme)
+			saveSettings()
+			for (const option of btn.parentElement.children) {
+				option.classList.toggle('on', option === btn)
+				option.setAttribute('aria-pressed', option === btn)
+			}
+			return
+		}
 		if (id === 'add-machine') return openNodeSheet(null)
 		if (id === 'quotas-refresh') {
 			const agyNodes = NodeManager.online().filter((n) => n.state?.harnesses?.agy?.installed)
@@ -3746,6 +4632,7 @@ $('settings-body').addEventListener('click', async (e) => {
 			toast('Quotas refreshed')
 			return
 		}
+		if (btn.dataset.primaryLogin !== undefined) return showLogin()
 		if (btn.dataset.nodeReauth) return openNodeSheet(NodeManager.get(btn.dataset.nodeReauth))
 		if (btn.dataset.nodeTest) {
 			const node = NodeManager.get(btn.dataset.nodeTest)
@@ -3787,6 +4674,13 @@ $('settings-body').addEventListener('click', async (e) => {
 			installPrompt = null
 		}
 		if (id === 'logout') {
+			readingHistory.clear()
+			saveHistory()
+			try { localStorage.setItem('board-signed-out', '1') } catch {}
+			S.drafts.clear()
+			savedTextDrafts.clear()
+			for (const id of ['text', 'ask-input', 'new-prompt']) $(id).value = ''
+			persistTextDrafts()
 			await api('logout', {}, 'primary').catch(() => {})
 			return showLogin()
 		}
@@ -3814,6 +4708,10 @@ $('settings-body').addEventListener('change', async (e) => {
 // ---------- login and start
 
 function showLogin() {
+	$('connecting').classList.add('hidden')
+	for (const sheet of document.querySelectorAll('.sheet:not(.hidden)')) closeSheet(sheet)
+	pictureDrafts.clear()
+	for (const id of ['text', 'ask-input', 'new-prompt']) renderPictures(id)
 	S.authed = false
 	NodeManager.stopAllSSE()
 	app.classList.add('hidden')
@@ -3826,43 +4724,25 @@ $('login-form').addEventListener('submit', async (e) => {
 	try {
 		await api('login', { passcode: $('passcode').value }, 'primary')
 		$('passcode').value = ''
-		start()
+		start(true)
 	} catch (error) {
 		toast(error.message)
 	}
 })
 
-async function start() {
-	const primary = NodeManager.get('primary')
+function start(afterLogin = false) {
 	try {
-		const data = await api('state', undefined, 'primary')
-		primary.state = data
-		primary.lastOk = Date.now()
-		primary.status = 'online'
-		if (data?.node?.role) primary.role = data.node.role
-		if (data?.node?.name) primary.label = data.node.name
-	} catch (error) {
-		// A 401 already shows the login; anything else means the board is down, so try again.
-		if ($('login').classList.contains('hidden')) {
-			toast(error.message)
-			setTimeout(start, 5000)
-		}
-		return
-	}
+		if (afterLogin) localStorage.removeItem('board-signed-out')
+		else if (localStorage.getItem('board-signed-out')) return showLogin()
+	} catch {}
+	const primary = NodeManager.get('primary')
+	primary.status = 'connecting'
 	S.authed = true
-	if (Array.isArray(primary.state?.peers)) NodeManager.syncFromServerPeers(primary.state.peers)
 	$('login').classList.add('hidden')
-	app.classList.remove('hidden')
-	await Promise.allSettled(
-		NodeManager.all()
-			.filter((n) => !n.primary)
-			.map((n) => NodeManager.refreshState(n)),
-	)
-	S.needs = new Set(allSessions().filter(isNeeds).map((s) => `${s.key}|${s.prompt?.fingerprint || ''}`))
+	$('connecting').classList.remove('hidden')
 	NodeManager.connectAllSSE()
-	refreshAllJobs(true)
-	resyncPush()
 	route()
+	void NodeManager.refreshState(primary)
 }
 
 start()

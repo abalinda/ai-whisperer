@@ -51,12 +51,37 @@ It works wherever your agents already run in `tmux`: a laptop, a dev sandbox or 
   </tr>
 </table>
 
+## Using the session board
+
+- **Pinned first** keeps sessions in machine and tmux pane order while work updates. Tap **Needs you** to review questions, or **Working** to focus on active sessions. Tap the same filter again to clear it.
+- Long-press a session to pin, rename, snooze, hand off, resize, or end it. On desktop, right-click or focus the card and press Shift+F10.
+- **Settings → Appearance** switches between System, Light, and Dark. The browser remembers the choice for each board origin.
+- Use the picture button, paste, or drop up to four pictures into a reply or a new session. The browser resizes to at most 2048 pixels on the longest side and encodes each picture as PNG or JPEG up to 2 MiB. Pictures stay in the draft until you send. Only attach data appropriate for the selected machine and agent.
+- The destination stores the pictures under `~/.ai-whisperer/pictures` and passes their local paths to the agent. New Codex sessions use the CLI image flag. The agent may request permission to read a file. The board removes its copies older than 24 hours on startup and hourly. Agent transcripts and provider retention are separate.
+
+### Inbox and handoffs
+
+- Open **Inbox** from the navigation bar or the session switcher to see questions, unread replies, recent sessions and pins across connected machines. List filters stay in place. A reply is marked read when you reach the bottom of Chat on this device.
+- Use **Allow** or **Reject** on a recognized two-way permission prompt. Open other questions to see all the choices. Voice commands like “option two” select a specific choice. Use **Keys** for a literal Enter.
+- The browser keeps unsent text locally for up to seven days. Sending a draft or logging out clears it. Pictures are held in memory and disappear on a reload.
+- A handoff checks the selected folder, Git origin, branch, revision and local changes. It does not copy edits, fetch commits or modify either checkout. Review any warnings. If you ask to end the original, the board checks for a running destination agent and asks you to confirm before closing the source.
+- The board blocks handoffs from an **ops** machine to a **prs** sandbox. Review what you send from other machines. Machine roles cannot classify arbitrary pasted text or pictures.
+- Each host reconnects independently. Remote push notifications open the matching session. Direct notification approvals are limited to simple confirmations on the primary machine.
+
+### Codex with a ChatGPT subscription
+
+Install the Codex CLI and run `codex login` on each machine you plan to use. Sign in with ChatGPT and check the machine in Settings. The board runs `codex login status` on each host and only starts Codex with a ChatGPT sign-in. The launch picker uses the CLI model cache when available. Leaving model and permissions unselected uses the CLI defaults.
+
+Codex opens in Chat by default. Use the arrow keys and Enter for approval prompts, or tap Term to use the full CLI, including `/model`. The board uses `ps` and `lsof` to match the foreground Codex process in each tmux pane to its open CLI transcript under `$CODEX_HOME/sessions` (default `~/.codex/sessions`). If there is no unique match, Chat can only show messages visible in that pane. Status comes from the live terminal.
+
+In **New**, select a machine, Codex and a folder. Check **Resume a specific Codex conversation** to choose a thread by date, ID suffix and opening request. The picker lists up to 40 matching CLI threads from the 300 most recently created rollouts. A thread already open in a detected pane is disabled.
+
 ## Features
 
 - **Multi-machine direct PWA:** Monitor and control sessions across multiple hosts (e.g. a PR/dev sandbox and a separate ops/cron VPS) from one phone or desktop UI. The browser talks directly to each machine over Tailscale HTTPS or an SSH tunnel so sensitive host data never transits another machine.
 - **Chat + Terminal views:** Incremental JSONL transcript viewer with grouped tool calls, collapsible diffs/outputs, copy buttons on code blocks, timestamps, and an instant toggle to the live ANSI `tmux` terminal.
 - **Live subagents:** Card badges, a session tray and a transcript inspector show what each subagent is doing while the main session works.
-- **Claude Code and Antigravity side by side:** Start Claude Code or Antigravity (`agy`, Gemini) sessions from the same board. Your Antigravity quota shows in Settings and when you start or hand off a session.
+- **Claude Code, Gemini and Codex** — Start Claude Code, Antigravity (`agy`, Gemini) and OpenAI Codex sessions from the same board. Your Antigravity quota shows in Settings and when you start or hand off a session.
 - **Effortless Model & Effort switching:** Staged bottom sheet with 1-tap presets, combined model + effort updates in one action, per-pane serialized execution, automatic confirmation handling, and cancelable queued switches when a session is busy.
 - **Session handoff:** Move a session to another machine or harness. AI Whisperer writes a short brief from the transcript (summarized by Haiku) and adds the git state: uncommitted files, unpushed commits and the open PR.
 - **Voice-first control:** Inline thumb-zone voice recorder with a live 5-bar RMS audio meter, tap (hands-free silence stop) or press-and-hold (push-to-talk), and voice commands (`yes`, `no`, `stop`, `use opus high`, `next`, `open <name>`, `on <machine> <prompt>`). Supports proxying to a local [`voiceio`](https://github.com/Hugo0/voiceio) server over Tailscale with automatic fallback to on-box `whisper.cpp`.
@@ -155,7 +180,6 @@ Run `python -m voiceio.server` on `127.0.0.1:8788`, expose it privately via `tai
 
 ## Roadmap
 
-- Multi-harness adapter layer (`claude`, `agy` / Gemini, `codex`) over the shared `tmux` session bus
 - Multiple account/subscription profiles (`CLAUDE_CONFIG_DIR`, Google OAuth, API keys) with unified quota visibility
 
 ## License
