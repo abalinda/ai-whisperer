@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Aleksandar Balinda
-// ai-whisperer v5 front end: multi-machine, SSE realtime, jobs, PR badges, zero build step.
+// ai-whisperer v5 front end: multi-machine, SSE realtime, PR badges, zero build step.
 const $ = (id) => document.getElementById(id)
 const app = $('app')
 
@@ -79,11 +79,8 @@ const S = {
 	pending: [],
 	openTools: new Set(),
 	closedTools: new Set(),
-	lastJobsFetch: 0,
-	logCtx: null,
 	renameTarget: null,
 	runBangCmd: null,
-	voiceioStatus: null,
 	subagentsOpen: new Map(),
 	subagentCtx: null,
 	subagentTimer: null,
@@ -95,7 +92,7 @@ systemDark.addEventListener('change', () => applyTheme(settings.theme))
 // ---------- settings & helpers
 
 function loadSettings() {
-	const defaults = { autoSend: false, lang: 'en', keys: false, mode: 'chat' }
+	const defaults = { autoSend: false, lang: 'en', keys: false, desktopMode: 'terminal', mobileMode: 'chat' }
 	let saved = {}
 	try {
 		saved = JSON.parse(localStorage.getItem('board-settings') || '{}')
@@ -127,7 +124,9 @@ function loadTextDrafts() {
 }
 const savedTextDrafts = loadTextDrafts()
 
+let draftTimer
 function persistTextDrafts() {
+	clearTimeout(draftTimer)
 	for (const [key, record] of savedTextDrafts) {
 		if (Date.now() - record.at >= draftMaxAge) savedTextDrafts.delete(key)
 	}
@@ -156,7 +155,11 @@ function saveTextDraft(id, text, key = S.pane, storedKey = id === 'text' ? paneD
 	const draftKey = storedKey || key
 	if (text.trim()) drafts.set(draftKey, { text, at: Date.now() })
 	else drafts.delete(draftKey)
-	if (storedKey) persistTextDrafts()
+	if (storedKey) {
+		clearTimeout(draftTimer)
+		if (text.trim()) draftTimer = setTimeout(persistTextDrafts, 250)
+		else persistTextDrafts()
+	}
 }
 
 function toast(message) {
@@ -168,8 +171,13 @@ function toast(message) {
 }
 
 const esc = (text) => String(text ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c])
-const label = (s) => (s.window === '0' ? s.session : `${s.session}:${s.window}`)
-const displayTitle = (s) => (s?.title || '').trim() || label(s)
+const label = (s) => s.transport === 'cmux' ? 'cmux · ' + s.session.slice(-6) : (s.window === '0' ? s.session : `${s.session}:${s.window}`)
+// Some CLIs set the terminal title to a global notification count.
+function displayTitle(s) {
+	const title = (s.title || '').trim()
+	if (title && !/^\d+ needs? you\s*[·—-]\s*Antigravity CLI/i.test(title)) return title
+	return (s.status !== 'shell' && firstLine(messageText(s.lastPrompt)).trim()) || label(s)
+}
 const PAGE_BUILD_ID = document.querySelector('meta[name="deck-build"]')?.content || ''
 const firstLine = (text) => (text || '').split('\n').find((line) => line.trim()) || ''
 const short = (text, n) => (text.length > n ? `${text.slice(0, n - 1)}…` : text)
@@ -190,14 +198,14 @@ function setHtml(key, el, html) {
 	el.innerHTML = html
 }
 
-// Keep the same order through tool calls, title changes and turn transitions.
-// Pane IDs increase within a tmux server. Preserve the machine bar's order.
+// Stable across tool calls. tmux session_created is in seconds, so pane
+// numbers break ties on one server without grouping the entire list by host.
 function ordered(list) {
-	const machines = NodeManager.all().map((n) => n.id)
 	return [...list].sort((a, b) =>
 		Number(!!b.pinned) - Number(!!a.pinned) ||
-		machines.indexOf(a.nodeId) - machines.indexOf(b.nodeId) ||
-		Number(a.id.slice(1)) - Number(b.id.slice(1)))
+		(b.created || 0) - (a.created || 0) ||
+		a.nodeId.localeCompare(b.nodeId) ||
+		Number(b.id.slice(1)) - Number(a.id.slice(1)))
 }
 
 function parsePaneKey(raw) {
@@ -211,7 +219,9 @@ function normalizeUrl(raw) {
 	return String(raw || '').trim().replace(/\/+$/, '')
 }
 
-const isDesktop = () => matchMedia('(min-width: 960px)').matches
+const desktopDevice = () => Boolean(window.__DECK_MAC__) || (isFinePointer() && (isDesktop() || matchMedia('(hover: hover)').matches))
+const desktopLayout = matchMedia('(min-width: 960px), (min-width: 520px) and (pointer: fine)')
+const isDesktop = () => desktopLayout.matches
 const isFinePointer = () => !matchMedia('(pointer: coarse)').matches
 
 function topOpenSheet() {
@@ -223,6 +233,7 @@ function topOpenSheet() {
 
 function closeSheet(sheet) {
 	if (!sheet) return
+	if (sheet.id === 'sheet-history') workspace.clearHistoryView()
 	if (sheet.id === 'sheet-confirm') return closeConfirm(false)
 	if (sheet.id === 'sheet-subagent') stopSubagentWatch()
 	if (sheet.id === 'sheet-inbox') requestAnimationFrame(markLatestRead)
@@ -231,6 +242,7 @@ function closeSheet(sheet) {
 		renderPictures('new-prompt')
 	}
 	sheet.classList.add('hidden')
+	if (workspace.live() && sheet.id !== 'sheet-menu') workspace.focus()
 	if (sheet.id === 'sheet-menu') {
 		const menu = sessionMenu
 		sessionMenu = null
@@ -260,7 +272,6 @@ const NodeManager = {
 			primary: true,
 			status: 'connecting',
 			state: null,
-			jobs: [],
 			lastOk: 0,
 			sseConnected: false,
 			sseAbort: null,
@@ -282,7 +293,6 @@ const NodeManager = {
 				primary: false,
 				status: item.token ? 'connecting' : 'auth',
 				state: null,
-				jobs: [],
 				lastOk: 0,
 				sseConnected: false,
 				sseAbort: null,
@@ -341,7 +351,6 @@ const NodeManager = {
 			primary: false,
 			status: token ? 'connecting' : 'auth',
 			state: existing?.state || null,
-			jobs: existing?.jobs || [],
 			lastOk: existing?.lastOk || 0,
 			sseConnected: false,
 			sseAbort: null,
@@ -416,7 +425,6 @@ const NodeManager = {
 				primary: false,
 				status: 'auth',
 				state: null,
-				jobs: [],
 				lastOk: 0,
 				sseConnected: false,
 				sseAbort: null,
@@ -480,7 +488,6 @@ const NodeManager = {
 		node.status = 'auth'
 		this.stopSSE(node)
 		node.state = null
-		node.jobs = []
 		if (parsePaneKey(S.pane)?.nodeId === node.id) go('list')
 		if (this.get('primary').status === 'auth' && !this.authed().some((peer) => !peer.primary)) showLogin()
 		else render()
@@ -491,6 +498,7 @@ const NodeManager = {
 		app.classList.remove('hidden')
 		$('connecting').classList.add('hidden')
 		const firstState = !node.state
+		const previous = byKey(S.pane)
 		node.state = state
 		node.lastOk = Date.now()
 		node.status = 'online'
@@ -510,6 +518,8 @@ const NodeManager = {
 		}
 		alertNewNeeds()
 		render()
+		const current = byKey(S.pane)
+		if (current?.nodeId === node.id && (firstState || current.replyId !== previous?.replyId || current.status !== previous?.status)) void refreshPane()
 		syncBadgeAndNotifications()
 	},
 
@@ -540,14 +550,6 @@ const NodeManager = {
 			render()
 			return false
 		}
-	},
-
-	async refreshJobs(node) {
-		if (node.status !== 'online') return
-		try {
-			const data = await this.call(node.id, 'jobs')
-			node.jobs = Array.isArray(data.jobs) ? data.jobs : []
-		} catch {}
 	},
 
 	stopSSE(node) {
@@ -746,25 +748,32 @@ $('rename-form').addEventListener('submit', async (e) => {
 // ---------- routing: the hash holds the view, so Android's back button works
 
 function go(view, paneKey) {
+	if (topOpenSheet()?.id === 'sheet-sessions') closeSheet($('sheet-sessions'))
+	workspace.navigate()
 	let hash = '#'
 	if (view === 'pane') {
 		const parsed = parsePaneKey(paneKey)
 		hash = `#p=${encodeURIComponent(parsed.key)}`
 	} else if (view === 'settings') hash = '#settings'
-	else if (view === 'jobs') hash = '#jobs'
-	if (location.hash === hash || (hash === '#' && !location.hash)) route()
-	else location.hash = hash
+	const same = location.hash === hash || (hash === '#' && !location.hash)
+	const state = { workspaceId: workspace.id() }
+	if (!same) history.pushState(state, '', hash)
+	else history.replaceState(state, '', hash)
+	route()
+	if (same && view === 'pane') workspace.focus()
 }
 
 function route() {
 	const prevView = S.view
 	const prevPane = S.pane
 	const hash = location.hash
+	if (prevPane && hash !== '#p=' + encodeURIComponent(prevPane)) cacheConversation()
 	if (hash.startsWith('#p=')) {
 		S.view = 'pane'
 		const parsed = parsePaneKey(decodeURIComponent(hash.slice(3)))
 		const key = parsed?.key || null
 		if (key !== S.pane) {
+			workspace.edit(false)
 			paneRead = null
 			if (prevPane) saveTextDraft('text', $('text').value, prevPane, activeDraftIdentity)
 			stopSubagentWatch()
@@ -775,9 +784,7 @@ function route() {
 			S.chat = null
 			const known = byKey(key)
 			S.model = known?.model ? { model: known.model, modelId: known.modelId || null, effort: known.effort || 'default', pendingSwitch: known.pendingSwitch || null } : null
-			S.pending = []
-			S.openTools = new Set()
-			S.closedTools = new Set()
+			loadConversation(known)
 			$('term').innerHTML = ''
 			$('chat').innerHTML = ''
 			$('jump-bottom')?.classList.add('hidden')
@@ -789,17 +796,10 @@ function route() {
 		}
 	} else {
 		if (prevPane) saveTextDraft('text', $('text').value, prevPane, activeDraftIdentity)
-		if (hash === '#jobs') {
-			S.view = 'jobs'
-			S.pane = null
-		} else if (hash === '#settings') {
-			S.view = 'settings'
-			S.pane = null
-		} else {
-			S.view = 'list'
-			S.pane = null
-		}
+		S.view = hash === '#settings' ? 'settings' : 'list'
+		S.pane = null
 	}
+	if (S.view !== 'pane') workspace.suspend()
 	if (S.view !== prevView || S.pane !== prevPane) leaveVoiceRoute()
 	app.dataset.view = S.view
 	for (const btn of document.querySelectorAll('[data-nav]')) {
@@ -807,51 +807,52 @@ function route() {
 		btn.classList.toggle('on', nav === S.view || (nav === 'list' && S.view === 'pane'))
 	}
 	if (S.view === 'settings') renderSettings()
-	if (S.view === 'jobs') refreshAllJobs(true)
 	render()
-	if (S.view === 'pane' && S.pane !== prevPane && isDesktop()) {
-		requestAnimationFrame(() => {
-			$('list')?.querySelector('.card.active')?.scrollIntoView({ block: 'nearest' })
-			if (isFinePointer() && !topOpenSheet()) $('text')?.focus()
-		})
+	if (S.view === 'pane' && S.pane !== prevPane && desktopDevice()) {
+		// A cached tab has no new socket-ready event. Hand it the keyboard
+		// immediately, before the next keystroke or delayed animation frame.
+		if (document.activeElement !== $('search')) workspace.focus()
+		$('workspace-list').querySelector('[aria-pressed=true]')?.scrollIntoView({block:'nearest'})
 	}
 	tick()
 }
-window.addEventListener('hashchange', route)
+window.addEventListener('hashchange', () => {
+	workspace.navigate(history.state?.workspaceId)
+	route()
+})
+window.addEventListener('pagehide', () => { persistTextDrafts(); workspace.stop() })
+window.addEventListener('pageshow', e => { if (e.persisted && S.authed) { render(); tick() } })
 
-// ---------- polling (fallback when SSE disconnected, plus pane chat/term & periodic jobs)
+// ---------- polling (fallback when SSE disconnected, plus pane chat/term)
 
 function tick() {
 	clearTimeout(S.timer)
+	workspace.continuity.refresh()
 	if (S.authed && !document.hidden) {
 		for (const node of NodeManager.all()) {
 			if (!node.sseConnected && node.status !== 'auth') void NodeManager.refreshState(node)
 		}
 		if (S.view === 'pane') void refreshPane()
-		if (S.view === 'jobs' || Date.now() - S.lastJobsFetch > 30_000) void refreshAllJobs()
 	}
-	S.timer = setTimeout(tick, S.view === 'pane' ? 1200 : 3000)
+	const activeChat = S.view === 'pane' && !workspace.live()
+	const updating = S.pending.length || byKey(S.pane)?.status === 'working'
+	S.timer = setTimeout(tick, activeChat ? (updating ? 550 : 1500) : 3000)
 }
 
 document.addEventListener('visibilitychange', () => {
 	if (document.hidden) {
+		persistTextDrafts()
 		NodeManager.stopAllSSE()
 	} else if (S.authed) {
 		NodeManager.connectAllSSE()
+		workspace.continuity.refresh(true)
+		markLatestRead()
 		tick()
 	}
 })
 
 async function refreshAllStates() {
 	await Promise.allSettled(NodeManager.all().map((n) => NodeManager.refreshState(n)))
-}
-
-async function refreshAllJobs(force = false) {
-	if (!force && Date.now() - S.lastJobsFetch < 5000) return
-	S.lastJobsFetch = Date.now()
-	await Promise.allSettled(NodeManager.online().map((n) => NodeManager.refreshJobs(n)))
-	renderJobBadges()
-	if (S.view === 'jobs') renderJobs()
 }
 
 function alertNewNeeds() {
@@ -888,14 +889,6 @@ async function syncBadgeAndNotifications() {
 
 // ---------- rendering: global & list
 
-function renderJobBadges() {
-	let errCount = 0
-	for (const n of NodeManager.all()) {
-		for (const j of n.jobs || []) if (j.enabled && j.status === 'error') errCount++
-	}
-	for (const el of document.querySelectorAll('[data-job-errors]')) el.textContent = errCount || ''
-}
-
 // Keep device-local reading positions without storing conversation text.
 function readHistory() {
 	try {
@@ -903,6 +896,7 @@ function readHistory() {
 		return new Map(rows)
 	} catch { return new Map() }
 }
+const workspace = createWorkspace()
 const readingHistory = readHistory()
 const readingKey = (s) => JSON.stringify([s.key, s.created, NodeManager.get(s.nodeId)?.url])
 function saveHistory() {
@@ -935,8 +929,10 @@ function hasUnread(s) {
 function markLatestRead() {
 	const s = byKey(S.pane)
 	const chat = $('chat')
-	if (!s || !hasUnread(s) || document.hidden || topOpenSheet() || paneMode() !== 'chat' || !chat.clientHeight ||
-		S.chat?.replyId !== s.replyId || chat.scrollHeight - chat.clientHeight - chat.scrollTop > 70) return
+	if (!s || !hasUnread(s) || document.hidden || topOpenSheet()) return
+	if (paneMode() === 'chat') {
+		if (!chat.clientHeight || S.chat?.replyId !== s.replyId || chat.scrollHeight - chat.clientHeight - chat.scrollTop > 70) return
+	} else if (!workspace.reading(s)) return
 	const record = readingHistory.get(readingKey(s))
 	if (!record) return
 	record.seen = s.replyId
@@ -951,7 +947,7 @@ function renderInbox(sessions) {
 	for (const badge of document.querySelectorAll('[data-inbox-count]')) badge.textContent = needs.length + unread.length || ''
 	if ($('sheet-inbox').classList.contains('hidden')) return
 	const visit = (s) => readingHistory.get(readingKey(s))?.visited || 0
-	const remaining = list.filter((s) => !isNeeds(s) && !hasUnread(s))
+	const remaining = list.filter((s) => !workspace.closed(s) && !isNeeds(s) && !hasUnread(s))
 	const recent = remaining.filter(visit).sort((a,b) => visit(b) - visit(a)).slice(0, 8)
 	const pinned = remaining.filter((s) => s.pinned && !recent.includes(s))
 	const section = (label, group, expanded = false) => group.length
@@ -970,21 +966,24 @@ function openInbox() {
 function render() {
 	const sessions = allSessions()
 	trackSessions(sessions)
+	if (workspace.update(sessions)) return
+	workspace.renderHistory(sessions)
 	renderInbox(sessions)
 	const needs = sessions.filter(isNeeds)
 	document.title = needs.length ? `(${needs.length}) whisperer_` : "whisperer_"
-	renderJobBadges()
 
 	const anyLive = NodeManager.all().some((n) => n.status === 'online' && Date.now() - n.lastOk < 20_000)
 	const liveEl = $('live')
 	liveEl.classList.toggle('off', !anyLive)
+	liveEl.title = anyLive ? 'Connected' : 'Disconnected'
 	const anySse = NodeManager.all().some((n) => n.sseConnected)
 	liveEl.querySelector('span').textContent = anySse ? 'LIVE' : 'POLL'
 
-	renderNodeBar(sessions)
-	renderList(sessions)
+	if (!isDesktop() || !$('sheet-sessions').classList.contains('hidden')) {
+		renderNodeBar(sessions.filter(s => !workspace.closed(s)))
+		renderList(sessions)
+	} else if (S.view === 'list') renderQuickLaunch()
 	if (S.view === 'pane') renderPane(sessions)
-	if (S.view === 'jobs') renderJobs()
 	if (S.view === 'settings') {
 		renderMachines()
 		renderQuotas()
@@ -1011,7 +1010,7 @@ function renderNodeBar(sessions) {
 function matches(s) {
 	if (S.filter !== 'all' && s.project !== S.filter) return false
 	if (!S.query) return true
-	const hay = [s.session, s.title, s.lastPrompt, s.branch, s.project, s.note, s.nodeName, s.model, s.harness, HARNESS_NAMES[s.harness], s.prompt?.question, s.pr ? `#${s.pr.number} ${s.pr.title}` : ''].join(' ').toLowerCase()
+	const hay = [s.transport, isDesktop() && workspace.ownerName(s), s.session, s.title, s.lastPrompt, s.branch, s.project, s.note, s.nodeName, s.model, s.harness, HARNESS_NAMES[s.harness], s.prompt?.question, s.pr ? `#${s.pr.number} ${s.pr.title}` : ''].join(' ').toLowerCase()
 	return S.query.split(/\s+/).every((word) => hay.includes(word))
 }
 
@@ -1205,7 +1204,7 @@ function activityText(s, status) {
 function maybeReloadForUpdate(nextBuildId) {
 	if (S.updatePending === nextBuildId) return
 	S.updatePending = nextBuildId
-	const hasDraft = pictureDrafts.size > 0 || submissions.size > 0 ||
+	const hasDraft = failedVoice || pictureDrafts.size > 0 || submissions.size > 0 ||
 		[...S.drafts.values(), ...savedTextDrafts.values()].some((draft) => Date.now() - draft.at < draftMaxAge) ||
 		['text', 'ask-input', 'new-prompt'].some((id) => $(id)?.value.trim())
 	const recording = Boolean(document.querySelector('.voice-bar:not(.hidden)'))
@@ -1217,21 +1216,22 @@ function maybeReloadForUpdate(nextBuildId) {
 	toast('whisperer_ updated — reload to see the latest UI')
 }
 
-function card(s, expanded) {
+function card(s, expanded, resume) {
 	const status = displayStatus(s)
-	const title = s.title?.trim() || (s.status !== 'shell' && firstLine(messageText(s.lastPrompt)).trim()) || label(s)
+	const title = displayTitle(s)
 	const detail = activityText(s, status)
 	const harness = HARNESS_NAMES[s.harness] || ''
-	const source = [NodeManager.multi() && s.nodeName, harness, s.project].filter(Boolean).join(' · ')
+	const source = [resume && 'On desktop', s.transport === 'cmux' && 'cmux', isDesktop() && (workspace.ownerName(s) || 'Open here'), NodeManager.multi() && s.nodeName, harness, s.project].filter(Boolean).join(' · ')
 	const showPrompt = expanded && status === 'needs-you'
 	const context = showPrompt ? promptContext(s.prompt) : ''
 	return `<div class="card ${status}${S.pane === s.key ? ' active' : ''}${showPrompt ? ' expanded' : ''}">
-		<button class="card-open" data-open="${esc(s.key)}">
+		<button class="card-open" data-open="${esc(s.key)}" title="${esc(title)} · ${esc(STATE_LABEL[status])}&#10;${esc(detail)}">
 			<span class="card-line"><span class="state ${status}"><i></i>${STATE_LABEL[status]}</span>
 				<span class="source">${esc(source)}</span><span class="age"></span></span>
 			<span class="card-title">${hasUnread(s) ? '<i class="unread-dot" role="img" aria-label="Unread reply"></i>' : ''}${esc(title)}</span>
 			<span class="activity">${esc(detail)}</span>
 		</button>
+		<button class="close-session" data-hide-session="${esc(s.key)}" title="Close to history" aria-label="Close ${esc(title)} to history">×</button>
 		<button class="star ${s.pinned ? 'on' : ''}" data-pin="${esc(s.session)}" data-node="${esc(s.nodeId)}" aria-label="${s.pinned ? 'Unpin' : 'Pin'} ${esc(title)}">${ICON.star}</button>
 		${prBadge(s.pr)}${context}
 	</div>${showPrompt ? quickActions(s) : ''}`
@@ -1275,7 +1275,7 @@ function renderRows(rows) {
 			el.innerHTML = html
 			el.rowHtml = html
 		}
-		if (session) {
+		if (session && !isDesktop()) {
 			const age = el.querySelector('.age')
 			const value = ago(session.changedAt)
 			if (age.textContent !== value) age.textContent = value
@@ -1284,7 +1284,34 @@ function renderRows(rows) {
 	for (const el of existing.values()) el.remove()
 }
 
+// A phone follows the desktop on first open. Explicit choices stay local.
+let mobileSpace
+function renderMobileSpaces(all) {
+	const bar = $('mobile-spaces')
+	const snapshot = !desktopDevice() && workspace.continuity.read()
+	bar.classList.toggle('hidden', !snapshot)
+	if (!snapshot) return null
+	const sessions = new Map(all.map(s => [readingKey(s), s]))
+	const selected = snapshot.spaces.find(space => space.id === (mobileSpace ?? snapshot.selected))
+	if (mobileSpace === undefined && selected?.tabs.some(id => sessions.has(id))) mobileSpace = selected.id
+	const active = mobileSpace ? selected : null
+	const button = (id, name, needs = 0) =>
+		`<button data-mobile-space="${esc(id)}" aria-pressed="${id === (active?.id || '')}">${esc(name)}${needs ? '<b aria-label="' + needs + ' waiting">' + needs + '</b>' : ''}</button>`
+	const previous = bar.querySelector('[aria-pressed=true]')?.dataset.mobileSpace
+	setHtml('mobile-spaces', bar, button('', 'All sessions') + snapshot.spaces.map(space =>
+		button(space.id, space.name, space.tabs.map(id => sessions.get(id)).filter(s => s && isNeeds(s)).length)
+	).join(''))
+	const picked = bar.querySelector('[aria-pressed=true]')
+	if (picked && picked.dataset.mobileSpace !== previous) bar.scrollLeft = picked.offsetLeft - bar.clientWidth / 2 + picked.offsetWidth / 2
+	if (!active) return null
+	return {sessions: active.tabs.map(id => sessions.get(id)).filter(Boolean), active: active.active}
+}
+
 function renderList(all) {
+	all = all.filter(s => !workspace.closed(s))
+	const mirror = renderMobileSpaces(all)
+	if (mirror) all = mirror.sessions
+	$('group-by').hidden = Boolean(mirror)
 	const selected = S.nodeFilter === 'all' ? null : NodeManager.get(S.nodeFilter)
 	const scoped = selected ? all.filter((s) => s.nodeId === selected.id) : all
 	const projects = [...new Set(scoped.map((s) => s.project))].sort()
@@ -1293,7 +1320,8 @@ function renderList(all) {
 	setHtml('projects', picker, '<option value="all">All projects</option>' + projects.map((p) => `<option value="${esc(p)}">${esc(p)}</option>`).join(''))
 	if (picker.value !== S.filter) picker.value = S.filter
 	picker.hidden = projects.length < 2
-	const matchesScope = ordered(scoped.filter(matches))
+	$('sidebar-filter').classList.toggle('filtered', Boolean(S.activity || S.filter !== 'all' || S.group !== 'stable'))
+	const matchesScope = mirror ? scoped.filter(matches) : ordered(scoped.filter(matches))
 	for (const button of document.querySelectorAll('.summary [data-activity]')) {
 		const status = button.dataset.activity
 		const count = matchesScope.filter((s) => displayStatus(s) === status).length
@@ -1306,15 +1334,17 @@ function renderList(all) {
 	const add = (list, title = '') => {
 		if (!list.length) return
 		if (title) rows.push({ key: 'heading:' + title, html: `<div class="section"><h2 class="label">${esc(title)}</h2><span class="n">${list.length}</span></div>` })
-		for (const s of list) rows.push({ key: s.key, html: card(s, S.activity === 'needs-you' || S.group === 'status'), session: s })
+		for (const s of list) rows.push({ key: s.key, html: card(s, S.activity === 'needs-you' || (!mirror && S.group === 'status'), mirror && mirror.active === readingKey(s)), session: s })
 	}
 	let empty
 	if (selected?.status === 'auth') {
 		empty = `${esc(NodeManager.displayName(selected))} needs login.<br><br><button type="button" class="btn small primary" data-node-auth="${esc(selected.id)}">Log in</button>`
 	} else if (selected?.status === 'offline' && !scoped.length) {
 		empty = `${esc(NodeManager.displayName(selected))} is offline.`
-	} else if (!scoped.length) empty = 'No sessions yet. Type a task below, or tap New.'
+	} else if (!scoped.length && mirror) empty = 'No sessions available here. Check connected machines or choose All sessions.'
+	else if (!scoped.length) empty = 'No sessions yet. Start a new session with +.'
 	else if (!visible.length) empty = 'No matching sessions.'
+	else if (mirror) add(visible)
 	else if (S.group === 'project') {
 		for (const project of projects) add(visible.filter((s) => s.project === project), project)
 	} else if (S.group === 'status' && !S.activity) {
@@ -1326,6 +1356,7 @@ function renderList(all) {
 		const clear = S.query || S.filter !== 'all' || S.activity || S.nodeFilter !== 'all'
 		rows.push({ key: 'empty', html: `<div class="empty">${empty}${clear ? '<br><br><button type="button" class="btn small" data-clear-filters>Clear filters</button>' : ''}</div>` })
 	}
+	workspace.setVisible(rows.filter(row => row.session).map(row => row.session))
 	renderRows(rows)
 	renderQuickLaunch()
 }
@@ -1351,6 +1382,22 @@ function shortFolder(dir, workRoot) {
 	return workRoot && dir.startsWith(`${workRoot}/`) ? dir.slice(workRoot.length + 1) : dir.split('/').pop() || dir
 }
 
+$('quick-launch').addEventListener('change', ({target}) => {
+	if (target.matches('[data-ql-node]')) {
+		const node = NodeManager.get(target.value)
+		if (!node) return
+		selectLaunchNode(node.id)
+		if (node.state && !availableHarnesses(node.id).includes(S.launch.harness)) S.launch.harness = null
+		if (node.status === 'auth') openNodeSheet(node)
+	} else if (target.matches('[data-ql-folder]')) {
+		if (!NodeManager.get(launchNodeId())?.state?.folders?.includes(target.value)) return
+		S.launch.folder = target.value
+	} else return
+	const selector = target.matches('[data-ql-node]') ? '[data-ql-node]' : '[data-ql-folder]'
+	renderQuickLaunch()
+	if (isFinePointer()) $('quick-launch').querySelector(selector)?.focus({preventScroll:true})
+})
+
 function renderQuickLaunch() {
 	const bar = $('quick-launch')
 	if (!bar) return
@@ -1358,14 +1405,21 @@ function renderQuickLaunch() {
 	const node = NodeManager.nodes.get(nodeId)
 	const st = node?.state
 	const chev = '<svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>'
-	let machinePill = ''
-	if (node && NodeManager.multi()) {
-		const tag = node.status === 'auth' ? ' (log in)' : node.status === 'offline' ? ' (offline)' : node.status === 'connecting' ? ' (connecting)' : ''
-		machinePill = `<button type="button" class="ql-pill" data-ql-node><strong>${esc(NodeManager.displayName(node))}${tag}</strong>${chev}</button>`
+	// Keep the full native select over the pill. Its selected label determines
+	// the width, so a long worktree elsewhere in the menu cannot widen the bar.
+	const picker = (key, label, selected, choices) => {
+		const text = choices.find(([id]) => id === selected)?.[1] || label
+		const options = choices.map(([id, name]) =>
+			`<option value="${esc(id)}" ${id === selected ? 'selected' : ''}>${esc(name)}</option>`).join('')
+		return `<label class="ql-pill ql-picker"><strong aria-hidden="true">${esc(text)}</strong>${chev}<select aria-label="${label}" data-ql-${key}>${options}</select></label>`
 	}
+	const machinePill = node && NodeManager.multi() ? picker('node', 'Machine', node.id, NodeManager.all().map(n => {
+		const tag = n.status === 'auth' ? ' (log in)' : n.status === 'offline' ? ' (offline)' : n.status === 'connecting' ? ' (connecting)' : ''
+		return [n.id, NodeManager.displayName(n) + tag]
+	})) : ''
 	if (!st) return setHtml('quick-launch', bar, machinePill)
 	const folders = st.folders || []
-	const folder = S.launch.folder && folders.includes(S.launch.folder) ? S.launch.folder : st.lastFolder || folders[0] || ''
+	const folder = S.launch.folder && folders.includes(S.launch.folder) ? S.launch.folder : folders.includes(st.lastFolder) ? st.lastFolder : folders[0] || ''
 	const harness = activeLaunchHarness(nodeId)
 	const hInfo = harnessInfo(nodeId, harness)
 	const catalog = hInfo?.catalog || DEFAULT_CLAUDE_CATALOG
@@ -1389,7 +1443,7 @@ function renderQuickLaunch() {
 		pills.push(`<span class="ql-harness" role="group" aria-label="Harness">${choices.join('')}</span>`)
 	}
 	if (folders.length) {
-		pills.push(`<button type="button" class="ql-pill" data-ql-folder>${esc(shortFolder(folder, st.workRoot))}${chev}</button>`)
+		pills.push(picker('folder', 'Working folder', folder, folders.map(dir => [dir, shortFolder(dir, st.workRoot)])))
 	}
 	pills.push(`<button type="button" class="ql-pill ${hasOverride ? 'accent' : ''}" data-ql-model><strong>${esc(modelText)}${effortText ? ` · ${esc(EFFORT_SHORT[effortText] || effortText)}` : ''}</strong>${chev}</button>`)
 	setHtml('quick-launch', bar, pills.join(''))
@@ -1398,12 +1452,13 @@ function renderQuickLaunch() {
 // ---------- rendering: session view
 
 function renderPane(sessions = allSessions()) {
-	const s = byKey(S.pane) || S.paneData
-	const list = ordered(sessions)
+	const s = sessions.find(t => t.key === S.pane) || S.paneData
+	const list = isDesktop() ? [] : workspace.list()
 	const dock = $('switcher-dock')
 	if (dock) dock.classList.toggle('empty', list.length < 2)
 	setHtml('switcher', $('switcher'), list.map((t) => `<button class="tab ${displayStatus(t)} ${t.key === S.pane ? 'on' : ''}" data-open="${esc(t.key)}"><i></i>${esc(short(displayTitle(t), 20))}</button>`).join(''))
 	if (!s) {
+		workspace.suspend()
 		const parsed = parsePaneKey(S.pane)
 		const node = NodeManager.nodes.get(parsed?.nodeId)
 		const message = !node ? 'This machine is no longer configured.' :
@@ -1414,6 +1469,15 @@ function renderPane(sessions = allSessions()) {
 	}
 	const identity = paneDraftIdentity(S.pane)
 	if (identity && identity !== activeDraftIdentity) {
+		if (activeDraftIdentity) {
+			paneRead = null
+			loadConversation(s)
+			delete S.html.chat
+			S.paneData = S.model = S.termText = null
+			$('term').replaceChildren()
+			pictureDrafts.delete(s.key)
+			renderPictures('text')
+		}
 		const pendingText = activeDraftIdentity ? '' : $('text').value
 		activeDraftIdentity = identity
 		if (pendingText.trim()) saveTextDraft('text', pendingText)
@@ -1425,7 +1489,7 @@ function renderPane(sessions = allSessions()) {
 	if (!S.model && s.model) {
 		S.model = { model: s.model, modelId: s.modelId || null, effort: s.effort || 'default', pendingSwitch: s.pendingSwitch || null }
 	}
-	const title = (S.chat?.title || s.title || '').trim() || label(s)
+	const title = S.chat?.title?.trim() || displayTitle(s)
 	const hasRealTitle = Boolean((S.chat?.title || s.title || '').trim())
 	const what = hasRealTitle ? label(s) : firstLine(messageText(s.lastPrompt)) || s.note
 	const mode = paneMode()
@@ -1439,7 +1503,7 @@ function renderPane(sessions = allSessions()) {
 	setHtml(
 		'pane-info',
 		$('pane-info'),
-		`<div class="card-head"><span class="name ${hasRealTitle ? 'titled' : ''}">${esc(title)}</span><span class="state ${status}"><i></i>${STATE_LABEL[status]}</span></div>
+		`<div class="card-head"><span class="name ${hasRealTitle ? 'titled' : ''}">${esc(title)}</span><span class="state ${status}" title="${STATE_LABEL[status]}"><i></i>${STATE_LABEL[status]}</span></div>
 		<div class="meta pane-sub">${paneTags}${ICON.branch}<span>${esc(s.project)}${s.branch ? ` · ${esc(s.branch)}` : ''}${costBit}</span>${cTag}<span>· ${esc(what)}</span></div>`,
 	)
 	const lw = $('live-work-bar')
@@ -1451,8 +1515,10 @@ function renderPane(sessions = allSessions()) {
 	renderSubagentsBar(s)
 	$('chat-wrap').classList.toggle('hidden', mode !== 'chat')
 	$('term-wrap').classList.toggle('hidden', mode !== 'terminal')
+	workspace.sync(s, mode, sessions)
+	if (workspace.live() && hasUnread(s)) markLatestRead()
 	$('keys').classList.toggle('hidden', !settings.keys && !(s.harness === 'codex' && s.status === 'needs-you'))
-	setHtml('composer-bar', $('composer-bar'), composerBarHtml(s))
+	setHtml('composer-bar', $('composer-bar'), workspace.live() ? '' : composerBarHtml(s))
 	if (mode === 'chat') renderChat(s)
 	const p = s.status === 'needs-you' && status !== 'offline' ? s.prompt : null
 	const permission = permissionOptions(p)
@@ -1493,12 +1559,30 @@ function renderPane(sessions = allSessions()) {
 	}
 }
 
+function chatSession(s) {
+	return s?.harness === 'codex' || (s?.status !== 'shell' && s?.status !== 'running')
+}
+
 function hasChat(s) {
-	return S.chat?.available !== false && (s?.harness === 'codex' || (s?.status !== 'shell' && s?.status !== 'running'))
+	return S.chat?.available !== false && chatSession(s)
 }
 
 function paneMode() {
-	return settings.mode === 'terminal' || !hasChat(byKey(S.pane)) ? 'terminal' : 'chat'
+	const mode = desktopDevice() ? settings.desktopMode : settings.mobileMode
+	return mode === 'terminal' || !hasChat(byKey(S.pane)) ? 'terminal' : 'chat'
+}
+
+function changeMode(mode) {
+	settings[desktopDevice() ? 'desktopMode' : 'mobileMode'] = mode
+	saveSettings()
+	S.termText = null
+	paneRead = null
+	if (S.pane) {
+		renderPane()
+		if (mode === 'chat') autoGrow($('text'))
+		workspace.focus()
+		tick()
+	}
 }
 
 let paneRead = null
@@ -1506,7 +1590,7 @@ let paneRead = null
 async function refreshPane() {
 	const key = S.pane
 	const mode = paneMode()
-	if (!key || (paneRead?.key === key && paneRead.mode === mode)) return
+	if (!key || workspace.live() || (paneRead?.key === key && paneRead.mode === mode)) return
 	const request = { key, mode }
 	paneRead = request
 	try {
@@ -1525,20 +1609,30 @@ async function readPane(request) {
 	if (!node || node.status === 'offline' || node.status === 'auth') return
 	const url = node.url
 	const current = () => S.pane === key && paneRead === request && NodeManager.nodes.get(nodeId) === node && node.url === url
-	if (paneMode() === 'chat') {
+	// An agent can create its transcript several seconds after the pane opens.
+	const retryChat = S.chat?.available === false && Date.now() >= S.chat.retryAt &&
+		(desktopDevice() ? settings.desktopMode : settings.mobileMode) !== 'terminal' && chatSession(byKey(key))
+	if (request.mode === 'chat' || retryChat) {
 		try {
-			const chat = await api(`chat?id=${encodeURIComponent(paneId)}`, undefined, nodeId)
+			const since = S.chat?.revision ? '&since=' + encodeURIComponent(S.chat.revision) : ''
+			const chat = await api(`chat?id=${encodeURIComponent(paneId)}${since}`, undefined, nodeId)
 			if (!current()) return
+			if (chat.unchanged) {
+				if (S.pending.length) renderChat(byKey(key))
+				return
+			}
+			if (!chat.available) chat.retryAt = Date.now() + 5000
 			S.chat = chat
 			S.model = { model: chat.model, modelId: chat.modelId || null, effort: chat.effort, pendingSwitch: chat.pendingSwitch }
-			if (!chat.available) S.termText = null
+			if (!chat.available && !retryChat) S.termText = null
 		} catch (error) {
 			if (!current()) return
 			toast(error.message)
 			if (/gone/.test(error.message)) go('list')
 			return
 		}
-		if (paneMode() === 'chat') return renderPane()
+		renderPane()
+		if (paneMode() === 'chat' || workspace.live()) return
 	}
 	try {
 		const data = await api(`pane?id=${encodeURIComponent(paneId)}`, undefined, nodeId)
@@ -1566,7 +1660,8 @@ async function readPane(request) {
 
 function composerBarHtml(s) {
 	const items = []
-	const isClaude = s.harness !== 'codex' && s.status !== 'shell' && (s.status !== 'running' || Boolean(S.model?.model || s.model))
+	if (s.transport === 'cmux') items.push('<span class="model-chip">cmux</span>')
+	const isClaude = s.transport !== 'cmux' && s.harness !== 'codex' && s.status !== 'shell' && (s.status !== 'running' || Boolean(S.model?.model || s.model))
 	if (isClaude || s.harness === 'codex') {
 		const chip = modelChip(s)
 		if (chip) items.push(chip)
@@ -2097,21 +2192,63 @@ function renderChatItems(items, prefix = '') {
 	return html
 }
 
+// Keep transcripts and scroll state in memory only. Identity is scoped to a
+// machine and a tmux session lifetime, so reusing a pane number is safe.
+const conversations = new Map()
+let chatScroll = null
+let renderedItems = null
+let renderedTranscript = ''
+function cacheConversation() {
+	if (!activeDraftIdentity || !S.authed) return
+	const el = $('chat')
+	const away = el.clientHeight && el.scrollHeight - el.scrollTop - el.clientHeight > 70
+	conversations.delete(activeDraftIdentity)
+	conversations.set(activeDraftIdentity, {
+		chat: S.chat?.available ? S.chat : null, pending: S.pending,
+		open: S.openTools, closed: S.closedTools, scroll: away ? el.scrollTop : null,
+	})
+	while (conversations.size > 12) conversations.delete(conversations.keys().next().value)
+}
+function loadConversation(s) {
+	const state = s && conversations.get(paneDraftIdentity(s.key))
+	S.chat = state?.chat || null
+	S.pending = state?.pending || []
+	S.openTools = state?.open || new Set()
+	S.closedTools = state?.closed || new Set()
+	chatScroll = state?.scroll ?? null
+	renderedItems = null
+	renderedTranscript = ''
+}
+
 function renderChat(s) {
 	const chat = $('chat')
-	if (!S.chat?.items) return setHtml('chat', chat, '<div class="empty">Loading the conversation…</div>')
-	const items = S.chat.items
-	// A sent message shows as pending until the transcript has it.
-	const recent = items.slice(-12).filter((i) => i.kind === 'user' || i.kind === 'command').map((i) => i.text.trim())
-	S.pending = S.pending.filter((p) => !recent.includes(p.text.trim()) && Date.now() - p.at < 60_000)
-	let html = S.chat.visibleOnly ? '<div class="msg-time">Showing recent messages from this pane</div>' : ''
-	html += renderChatItems(items)
-	if (S.chat.notice) html += `<pre class="chat-notice">${esc(S.chat.notice)}</pre>`
+	const items = S.chat?.items
+	if (!items && !S.pending.length) return setHtml('chat', chat, '<div class="empty">Loading the conversation…</div>')
+	const changed = items && renderedItems !== items
+	if (changed) {
+		renderedItems = items
+		renderedTranscript = renderChatItems(items)
+	}
+	if (S.pending.length) {
+		const recent = (items || []).slice(-12).filter(i => i.kind === 'user' || i.kind === 'command')
+		for (let i = S.pending.length - 1; i >= 0; --i) {
+			const p = S.pending[i]
+			const echoed = items !== p.before && recent.some(item => item.text.trim() === p.text.trim() && (!item.at || item.at >= p.at - 5000))
+			if (echoed || (!p.sending && Date.now() - p.at > 60_000)) S.pending.splice(i, 1)
+		}
+	}
+	let html = S.chat?.visibleOnly ? '<div class="msg-time">Showing recent messages from this pane</div>' : ''
+	html += renderedTranscript
+	if (S.chat?.notice) html += `<pre class="chat-notice">${esc(S.chat.notice)}</pre>`
 	if (!html && !S.pending.length) html = '<div class="empty">No messages yet.</div>'
 	for (const p of S.pending) html += `<div class="msg user pending"><div class="bubble">${esc(messageText(p.text))}</div></div>`
+	if (html === S.html.chat) return
 	const atBottom = S.html.chat === undefined || chat.scrollTop + chat.clientHeight >= chat.scrollHeight - 70
 	setHtml('chat', chat, html)
-	if (atBottom) {
+	if (chatScroll !== null) {
+		chat.scrollTop = chatScroll
+		chatScroll = null
+	} else if (atBottom) {
 		chat.scrollTop = chat.scrollHeight
 		markLatestRead()
 		$('jump-bottom')?.classList.add('hidden')
@@ -2140,6 +2277,7 @@ for (const el of [$('chat'), $('subagent-chat')]) {
 		(e) => {
 			const key = e.target.dataset?.toolKey
 			if (!key) return
+			if (el.id === 'chat') renderedItems = null
 			if (e.target.open) {
 				S.openTools.add(key)
 				S.closedTools.delete(key)
@@ -2225,15 +2363,17 @@ function sizeTerminal(cols = S.termCols) {
 	}
 }
 
+desktopLayout.addEventListener('change', () => { if (S.authed) render() })
 window.addEventListener('resize', () => {
-	if (S.view === 'pane' && paneMode() === 'terminal') sizeTerminal()
+	if (S.view === 'pane' && paneMode() === 'terminal' && !workspace.live()) sizeTerminal()
 })
 
-// Columns that fit this screen at an 11 px monospace font (a character is 0.6 em wide).
+// Start the CLI close to its eventual grid size so its first paint fits.
 function phoneCols() {
-	if (isDesktop()) {
-		const width = $('term').clientWidth || Math.max(480, window.innerWidth - 520)
-		return Math.max(60, Math.min(140, Math.floor((width - 32) / (13 * 0.6))))
+	if (desktopDevice()) {
+		const width = document.querySelector('.terminal-cell.focused .terminal-host')?.clientWidth ||
+			$('pane').clientWidth || window.innerWidth - (isDesktop() ? $('workspaces').offsetWidth : 0)
+		return Math.max(40, Math.min(250, Math.floor((width - 26) / 8)))
 	}
 	const width = $('term').clientWidth || window.innerWidth - 16
 	return Math.floor((width - 20) / (11 * 0.6))
@@ -2307,119 +2447,6 @@ function ansiToHtml(text) {
 	return out + (open ? '</span>' : '')
 }
 
-// ---------- Jobs view & log viewer
-
-function renderJobs() {
-	const el = $('jobs-body')
-	const nodes = NodeManager.all().filter((n) => S.nodeFilter === 'all' || n.id === S.nodeFilter)
-	let html = ''
-	let totalJobs = 0
-	for (const node of nodes) {
-		const jobs = node.jobs || []
-		if (!jobs.length) continue
-		totalJobs += jobs.length
-		const title = `${esc(NodeManager.displayName(node))}${node.role ? ` · ${esc(node.role)}` : ''}`
-		html += `<div class="section"><h2 class="label">${title}</h2><span class="n">${jobs.length}</span></div>`
-		for (const j of jobs) {
-			const statusLabel = j.status.toUpperCase()
-			html += `<div class="job-card ${esc(j.status)}">
-				<div class="job-head">
-					<span class="job-name">${esc(j.name)}</span>
-					<span class="job-sched">${esc(j.schedule)}</span>
-					<span class="job-status ${esc(j.status)}">${statusLabel}</span>
-				</div>
-				<div class="job-meta">
-					<span>${j.lastRunAt ? `Ran ${ago(j.lastRunAt)} ago` : 'No log yet'}</span>
-					${j.logPath ? `<span>${esc(j.logPath)}</span>` : ''}
-				</div>
-				${j.lastLine ? `<div class="job-line" title="${esc(j.lastLine)}">${esc(j.lastLine)}</div>` : ''}
-				<div class="job-actions">
-					<button type="button" class="btn small" data-job-log="${esc(node.id)}" data-job-id="${esc(j.id)}">Log</button>
-					<button type="button" class="btn small primary" data-job-run="${esc(node.id)}" data-job-id="${esc(j.id)}">Run</button>
-					<button type="button" class="btn small" data-job-toggle="${esc(node.id)}" data-job-id="${esc(j.id)}" data-job-enabled="${j.enabled ? '0' : '1'}">${j.enabled ? 'Pause' : 'Resume'}</button>
-				</div>
-			</div>`
-		}
-	}
-	if (!totalJobs) {
-		html = '<div class="empty">No cron jobs found on connected machines. Add a machine with crontab jobs in Settings → Machines.</div>'
-	}
-	setHtml('jobs-body', el, html)
-}
-
-async function openJobLog(nodeId, jobId) {
-	const node = NodeManager.get(nodeId)
-	const job = (node.jobs || []).find((j) => j.id === jobId)
-	if (!job) return
-	S.logCtx = { nodeId, job }
-	$('log-title').textContent = `${job.name} · ${NodeManager.displayName(node)}`
-	$('log-meta').textContent = job.logPath || 'No log file detected'
-	$('log-text').textContent = 'Loading…'
-	const buttons = []
-	if (job.hasDryRun) buttons.push(`<button type="button" class="btn" data-log-run="dry">Dry run</button>`)
-	buttons.push(`<button type="button" class="btn primary" data-log-run="live">Run now</button>`)
-	buttons.push(`<button type="button" class="btn" data-close>Close</button>`)
-	$('log-actions').innerHTML = buttons.join('')
-	$('sheet-log').classList.remove('hidden')
-	await loadJobLog()
-}
-
-async function loadJobLog() {
-	if (!S.logCtx) return
-	const { nodeId, job } = S.logCtx
-	try {
-		const data = await api(`job-log?id=${encodeURIComponent(job.id)}&lines=120`, undefined, nodeId)
-		$('log-meta').textContent = `${data.logPath || 'No log file'}${data.updatedAt ? ` · updated ${ago(data.updatedAt)} ago` : ''}`
-		const pre = $('log-text')
-		pre.textContent = data.text || '(Log is empty)'
-		pre.scrollTop = pre.scrollHeight
-	} catch (error) {
-		$('log-text').textContent = error.message
-	}
-}
-
-async function startJobRun(nodeId, jobId, dryRun = false) {
-	try {
-		const result = await api('job-run', { id: jobId, dryRun }, nodeId)
-		$('sheet-log').classList.add('hidden')
-		toast(`Started ${result.name}`)
-		await NodeManager.refreshState(NodeManager.get(nodeId))
-		go('pane', `${nodeId}:${result.pane}`)
-	} catch (error) {
-		toast(error.message)
-	}
-}
-
-async function toggleJobEnabled(nodeId, jobId, enabled) {
-	const node = NodeManager.get(nodeId)
-	const job = (node.jobs || []).find((j) => j.id === jobId)
-	const verb = enabled ? 'Resume' : 'Pause'
-	const ok = await openConfirm({
-		title: `${verb} job`,
-		message: `${verb} "${job?.name || jobId}" on ${NodeManager.displayName(node)}? A backup of the crontab is saved first.`,
-		okLabel: verb,
-		danger: !enabled,
-	})
-	if (!ok) return
-	try {
-		await api('job-toggle', { id: jobId, enabled }, nodeId)
-		toast(enabled ? `Resumed ${job?.name || jobId}` : `Paused ${job?.name || jobId}`)
-		await NodeManager.refreshJobs(node)
-		renderJobBadges()
-		renderJobs()
-	} catch (error) {
-		toast(error.message)
-	}
-}
-
-$('jobs-refresh').addEventListener('click', () => refreshAllJobs(true))
-$('log-refresh').addEventListener('click', loadJobLog)
-$('log-actions').addEventListener('click', (e) => {
-	const mode = e.target.closest('[data-log-run]')?.dataset.logRun
-	if (!mode || !S.logCtx) return
-	startJobRun(S.logCtx.nodeId, S.logCtx.job.id, mode === 'dry')
-})
-
 // ---------- actions
 
 async function answer(paneKey, key, fingerprint) {
@@ -2437,7 +2464,9 @@ async function pressKey(key) {
 	const parsed = parsePaneKey(S.pane)
 	if (!parsed) return
 	try {
-		await api('key', { pane: parsed.paneId, key }, parsed.nodeId)
+		const s = byKey(S.pane)
+		if (!s) return
+		await api('key', { pane: parsed.paneId, key, created:s.created, terminalId:s.terminalId }, parsed.nodeId)
 		setTimeout(tick, 200)
 	} catch (error) {
 		toast(error.message)
@@ -2501,6 +2530,7 @@ function renderSubmission(id) {
 	const picture = pictureDrafts.get(pictureKey(id))
 	const busy = pending || Boolean(picture?.busy)
 	const blankReply = id === 'text' && !input.value.trim() && !picture?.images.length
+	if (id === 'text') $('draft-toggle').classList.toggle('has-draft', !blankReply)
 	submit.disabled = busy || blankReply
 	form.querySelector('.attach').disabled = busy
 	form.classList.toggle('submitting', pending)
@@ -2619,52 +2649,106 @@ for (const id of ['ask-input', 'text', 'new-prompt']) {
 async function sendReply(overrideText = null) {
 	cancelCountdown()
 	const parsed = parsePaneKey(S.pane)
-	if (!parsed) return
 	const requestKey = submissionKey('text')
-	if (submissions.has(requestKey)) return
+	if (!parsed || submissions.has(requestKey)) return
 	const draftIdentity = activeDraftIdentity
 	const text = overrideText !== null ? overrideText : $('text').value
 	const s = byKey(S.pane)
 	const trimmed = text.trim()
-	if (!trimmed && !(overrideText === null && pictureDrafts.get(parsed.key)?.images.length)) return
+	const pictures = overrideText === null && pictureDrafts.get(parsed.key)
+	if (!s || (!trimmed && !pictures?.images.length)) return
+	const isBang = s.transport !== 'cmux' && s.harness !== 'codex' && s.status !== 'shell' && /^!\s*\S/.test(trimmed)
+	if (pictures && isBang) return toast('Remove pictures before running a command.')
+	const pending = S.pending
+	const message = {
+		text: isBang ? '! ' + firstLine(trimmed.replace(/^!\s*/, '')) : text || 'Sending pictures…',
+		before: S.chat?.items, at: Date.now(), sending: true,
+	}
+	const current = () => S.authed && S.pane === parsed.key && activeDraftIdentity === draftIdentity
+	const remove = () => {
+		const index = pending.indexOf(message)
+		if (index !== -1) pending.splice(index, 1)
+	}
+	const pane = { pane: parsed.paneId, created: s.created, terminalId: s.terminalId }
 	submissions.add(requestKey)
+	if (paneMode() === 'chat') {
+		pending.push(message)
+		renderChat(s)
+		$('chat').scrollTop = $('chat').scrollHeight
+	}
+	if (overrideText === null) {
+		$('text').value = ''
+		autoGrow($('text'))
+		saveTextDraft('text', '', parsed.key, draftIdentity)
+	}
 	renderSubmission('text')
-	const isBang = s?.harness !== 'codex' && s?.status !== 'shell' && /^!\s*\S/.test(trimmed)
 	try {
-		let bangRes = null
-		let sentText = text
-		if (overrideText === null && pictureDrafts.has(parsed.key)) {
-			if (isBang) throw new Error('Remove pictures before running a command.')
-			const result = await sendWithPictures('text', parsed.nodeId, (pictures) => api('send', { pane: parsed.paneId, text, pictures }, parsed.nodeId))
-			sentText = result.prompt
+		if (pictures) {
+			const result = await sendWithPictures('text', parsed.nodeId, images => api('send', { ...pane, text, pictures: images }, parsed.nodeId))
+			message.text = result.prompt
 		} else if (isBang) {
-			bangRes = await api('run-bang', { pane: parsed.paneId, command: trimmed.replace(/^!\s*/, '') }, parsed.nodeId)
+			const result = await api('run-bang', { ...pane, command: trimmed.replace(/^!\s*/, '') }, parsed.nodeId)
+			if (result.queued) {
+				remove()
+				toast('Queued (!) — runs after prompt')
+				void NodeManager.refreshState(NodeManager.get(parsed.nodeId))
+			}
 		} else {
-			await api('send', { pane: parsed.paneId, text }, parsed.nodeId)
+			await api('send', { ...pane, text }, parsed.nodeId)
 		}
-		if (overrideText === null) {
-			const submittedDrafts = draftIdentity ? savedTextDrafts : S.drafts
-			if (submittedDrafts.get(draftIdentity || parsed.key)?.text === text) saveTextDraft('text', '', parsed.key, draftIdentity)
-			if (S.pane === parsed.key && (!draftIdentity || activeDraftIdentity === draftIdentity) && $('text').value === text) {
-				$('text').value = ''
+		if (current() && workspace.live() && !$('text').value && $('pane').classList.contains('editing')) workspace.focus()
+		setTimeout(tick, 120)
+	} catch (error) {
+		remove()
+		// Preserve both the failed message and anything composed during the request.
+		if (S.authed && overrideText === null && text) {
+			const drafts = draftIdentity ? savedTextDrafts : S.drafts
+			const next = current() ? $('text').value : drafts.get(draftIdentity || parsed.key)?.text
+			const restored = [text, next].filter(Boolean).join('\n')
+			saveTextDraft('text', restored, parsed.key, draftIdentity)
+			if (current()) {
+				$('text').value = restored
+				if (workspace.live()) workspace.edit(true)
 				autoGrow($('text'))
 			}
 		}
-		if (bangRes?.queued) {
-			toast('Queued (!) — runs after prompt')
-			NodeManager.refreshState(NodeManager.get(parsed.nodeId)).catch(() => {})
-		} else if (S.pane === parsed.key && sentText?.trim() && paneMode() === 'chat') {
-			S.pending.push({ text: isBang ? `! ${firstLine(trimmed.replace(/^!\s*/, ''))}` : sentText, at: Date.now() })
-			renderPane()
-		}
-		setTimeout(tick, 250)
-	} catch (error) {
 		toast(error.message)
 	} finally {
+		message.sending = false
 		submissions.delete(requestKey)
+		if (current() && paneMode() === 'chat') renderChat(s)
 		renderSubmission('text')
 	}
 }
+
+async function newShell(nodeId, folder, source) {
+	const node = NodeManager.nodes.get(nodeId)
+	if (!node?.state?.node?.hasShell) throw new Error('Update Deck on the selected machine to start a shell.')
+	if (submissions.has('launch')) throw new Error('A session is already starting.')
+	submissions.add('launch')
+	try {
+		const from = source?.terminalId && source.nodeId === nodeId
+			? { pane: source.paneId, terminalId: source.terminalId } : undefined
+		const result = await api('shell', { folder, cols: phoneCols(), from }, nodeId)
+		await NodeManager.refreshState(node)
+		const key = nodeId + ':' + result.pane
+		// An in-flight state request may predate the shell creation.
+		if (!byKey(key) && node.status === 'online') await NodeManager.refreshState(node)
+		return key
+	} finally {
+		submissions.delete('launch')
+	}
+}
+$('new-shell').addEventListener('click', async () => {
+	const button = $('new-shell')
+	button.disabled = true
+	try {
+		const key = await newShell($('new-node').value || 'primary', $('new-folder').value)
+		closeSheet($('sheet-new'))
+		go('pane', key)
+	} catch (err) { toast(err.message) }
+	finally { button.disabled = false }
+})
 
 async function startSession(fields, nodeId = activeNodeForContext(), inputId = null) {
 	const node = NodeManager.nodes.get(nodeId)
@@ -2690,14 +2774,14 @@ async function startSession(fields, nodeId = activeNodeForContext(), inputId = n
 }
 
 function openNext() {
-	const list = ordered(allSessions())
+	const list = workspace.list()
 	const needs = list.filter((s) => isNeeds(s) && s.key !== S.pane)
 	const target = needs[0] || list[(list.findIndex((s) => s.key === S.pane) + 1) % list.length]
 	if (target) go('pane', target.key)
 }
 
 function switchBy(step) {
-	const list = ordered(allSessions())
+	const list = workspace.list()
 	if (!list.length) return
 	const i = list.findIndex((s) => s.key === S.pane)
 	if (i < 0) {
@@ -2733,6 +2817,11 @@ document.addEventListener('click', async (e) => {
 	}
 	const t = e.target.closest('button, [data-open]')
 	if (!t) return
+	if (t.dataset.mic && e.detail === 0) return startVoice($(t.dataset.mic), t)
+	if (t.dataset.command) return workspace.command(t.dataset.command)
+	if (t.dataset.split) return workspace.addSplit(t.dataset.split).catch(error => toast(error.message))
+	if (t.dataset.hideSession) return workspace.close(byKey(t.dataset.hideSession))
+	if (t.dataset.install !== undefined) return promptInstall()
 	if (t.dataset.pin !== undefined) {
 		e.stopPropagation()
 		const nodeId = t.dataset.node || 'primary'
@@ -2792,32 +2881,6 @@ document.addEventListener('click', async (e) => {
 		toast(`Harness: ${HARNESS_NAMES[next]}`)
 		return renderQuickLaunch()
 	}
-	if (t.dataset.qlNode !== undefined) {
-		const allNodes = NodeManager.all()
-		if (allNodes.length < 2) return
-		const cur = launchNodeId()
-		const idx = allNodes.findIndex((n) => n.id === cur)
-		const next = allNodes[(idx + 1) % allNodes.length]
-		selectLaunchNode(next.id)
-		if (next.status === 'auth') {
-			renderQuickLaunch()
-			openNodeSheet(next)
-			return
-		}
-		if (next.state && !availableHarnesses(next.id).includes(S.launch.harness)) S.launch.harness = null
-		toast(`Launch target: ${NodeManager.displayName(next)}${next.status === 'offline' ? ' (offline)' : ''}`)
-		return renderQuickLaunch()
-	}
-	if (t.dataset.qlFolder !== undefined) {
-		const node = NodeManager.get(launchNodeId())
-		const dirs = node?.state?.folders || []
-		if (!dirs.length) return
-		const cur = S.launch.folder && dirs.includes(S.launch.folder) ? S.launch.folder : node.state.lastFolder || dirs[0]
-		const next = dirs[(dirs.indexOf(cur) + 1) % dirs.length]
-		S.launch.folder = next
-		toast(`Folder: ${shortFolder(next, node.state.workRoot)}`)
-		return renderQuickLaunch()
-	}
 	if (t.dataset.qlModel !== undefined) return openLaunchModelSheet()
 	if (t.dataset.sendbarEdit !== undefined) {
 		cancelCountdown()
@@ -2843,16 +2906,14 @@ document.addEventListener('click', async (e) => {
 	}
 	if (t.dataset.nodeAuth === 'primary') return showLogin()
 	if (t.dataset.nodeAuth) return openNodeSheet(NodeManager.get(t.dataset.nodeAuth))
-	if (t.dataset.jobLog) return openJobLog(t.dataset.jobLog, t.dataset.jobId)
-	if (t.dataset.jobRun) return startJobRun(t.dataset.jobRun, t.dataset.jobId, false)
-	if (t.dataset.jobToggle) return toggleJobEnabled(t.dataset.jobToggle, t.dataset.jobId, t.dataset.jobEnabled === '1')
 	if (t.dataset.presetIdx !== undefined) {
 		const nodeId = $('new-node').value || 'primary'
 		const preset = NodeManager.get(nodeId)?.state?.presets?.[Number(t.dataset.presetIdx)]
 		if (preset) {
 			$('new-prompt').value = preset.prompt || ''
 			saveTextDraft('new-prompt', $('new-prompt').value)
-			if (preset.mode) $('new-mode').value = preset.mode
+			if (preset.mode && (preset.mode !== 'auto' || $('new-mode').value !== 'full') &&
+				[...$('new-mode').options].some(o => o.value === preset.mode)) $('new-mode').value = preset.mode
 			$('new-prompt').focus()
 		}
 		return
@@ -2887,12 +2948,14 @@ document.addEventListener('click', async (e) => {
 	}
 	if (t.dataset.inbox !== undefined) return openInbox()
 	if (t.dataset.open) {
-		if (t.closest('#sheet-inbox')) closeSheet($('sheet-inbox'))
+		const sheet = t.closest('#sheet-inbox, #sheet-history')
+		if (sheet) closeSheet(sheet)
 		return go('pane', t.dataset.open)
 	}
 	if (t.dataset.nav) return go(t.dataset.nav)
 	if (t.dataset.action === 'new') return openNewSheet()
-	if (t.dataset.clearFilters !== undefined) {
+	if (t.dataset.clearFilters !== undefined || t.dataset.mobileSpace !== undefined) {
+		if (t.dataset.mobileSpace !== undefined) mobileSpace = t.dataset.mobileSpace
 		S.query = ''
 		S.filter = S.nodeFilter = 'all'
 		S.activity = null
@@ -2931,13 +2994,7 @@ document.addEventListener('click', async (e) => {
 	}
 	if (t.dataset.applySwitch !== undefined) return applyModelDraft()
 	if (t.dataset.cancelSwitch !== undefined) return cancelPendingSwitch()
-	if (t.dataset.mode) {
-		settings.mode = t.dataset.mode
-		saveSettings()
-		S.termText = null
-		renderPane()
-		return tick()
-	}
+	if (t.dataset.mode) return changeMode(t.dataset.mode)
 	if (t.dataset.close !== undefined) return closeSheet(t.closest('.sheet'))
 })
 
@@ -2961,18 +3018,95 @@ if ($('kbd-search') && !/Mac|iPhone|iPad/i.test(navigator.platform || navigator.
 	$('kbd-search').textContent = 'Ctrl+K'
 }
 
+function submitSheetShortcut(sheet) {
+	const form = sheet.querySelector('form')
+	if (form) return form.requestSubmit()
+	if (sheet.id === 'sheet-model') return sheet.querySelector('[data-apply-switch]:not(:disabled)')?.click()
+	if (sheet.id === 'sheet-run-bang') return $('run-bang-go')?.disabled ? null : $('run-bang-go')?.click()
+	if (sheet.id === 'sheet-confirm') return closeConfirm(true)
+}
+
+function insertDraftLine(field) {
+	if (field.disabled || field.readOnly || field !== document.activeElement) return
+	// Use the native edit path so undo, selection and the input event work.
+	if (document.execCommand?.('insertLineBreak')) return
+	field.setRangeText('\n', field.selectionStart, field.selectionEnd, 'end')
+	field.dispatchEvent(new InputEvent('input', {bubbles:true, inputType:'insertLineBreak'}))
+}
+
 document.addEventListener('keydown', (e) => {
 	if (!S.authed || e.isComposing) return
 	const sheet = topOpenSheet()
+	if (e.key === 'Enter' && (e.metaKey || e.altKey) && !e.ctrlKey && !e.shiftKey && e.target.matches('textarea:not(.xterm-helper-textarea)')) {
+		e.preventDefault()
+		if (!e.repeat) insertDraftLine(e.target)
+		return
+	}
 
+	if (!sheet && isDesktop() && !e.altKey && !e.shiftKey && e.metaKey !== e.ctrlKey && /^[1-9]$/.test(e.key)) {
+		e.preventDefault()
+		return workspace.command((e.metaKey ? 'workspace-' : 'tab-') + e.key)
+	}
+	if (!sheet && isDesktop() && e.metaKey && e.ctrlKey && ['[',']'].includes(e.key)) {
+		e.preventDefault()
+		return workspace.command(e.key === '[' ? 'previous-workspace' : 'next-workspace')
+	}
+	if (!sheet && isDesktop() && e.metaKey && e.altKey && ['ArrowUp', 'ArrowDown'].includes(e.key)) {
+		e.preventDefault()
+		return workspace.command(e.key === 'ArrowUp' ? 'previous-workspace' : 'next-workspace')
+	}
+	if (!sheet && isDesktop() && e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 't') {
+		e.preventDefault()
+		if (!e.repeat) return workspace.command('new')
+		return
+	}
+	if (!sheet && isDesktop() && e.metaKey && !e.ctrlKey && !e.altKey) {
+		const key = e.key.toLowerCase()
+		const action = key === 'n' && !e.shiftKey ? 'new-workspace'
+			: key === ',' && !e.shiftKey ? 'settings'
+			: key === 'd' && S.pane ? (e.shiftKey ? 'split-down' : 'split-right')
+			: key === 'r' && e.shiftKey ? 'rename-workspace'
+			: key === 'l' && !e.shiftKey && workspace.live() ? 'draft' : null
+		if (action) {
+			e.preventDefault()
+			if (!e.repeat) workspace.command(action)
+			return
+		}
+	}
+	if (!sheet && S.pane && isDesktop() && e.ctrlKey && !e.metaKey && e.key === 'Tab') {
+		e.preventDefault()
+		return workspace.command(e.shiftKey ? 'previous' : 'next')
+	}
+	if (!sheet && e.metaKey && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'b' && S.pane && isDesktop()) {
+		e.preventDefault()
+		return workspace.command('toggle-sidebar')
+	}
+	if (!sheet && e.key === 'Escape' && workspace.live() && $('pane').classList.contains('editing')) {
+		e.preventDefault()
+		cancelCountdown()
+		return workspace.focus()
+	}
+	if (!sheet && e.shiftKey && e.key === 'Escape' && S.pane) {
+		e.preventDefault()
+		return workspace.command('close')
+	}
+	if (!sheet && (e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === 'k' && !(e.ctrlKey && isEditable(e.target))) {
+		e.preventDefault()
+		return workspace.command('search')
+	}
+	if (!sheet && e.target.closest('#terminal-grid') && !(e.altKey && ['ArrowUp','ArrowDown'].includes(e.key))) return
 	if (e.key === 'Escape') {
 		if (sheet) {
 			e.preventDefault()
 			closeSheet(sheet)
 			return
 		}
-		if (document.activeElement === $('search') && !$('search').value) {
+		if (document.activeElement === $('search')) {
+			e.preventDefault()
+			$('search').value = S.query = ''
+			render()
 			$('search').blur()
+			workspace.focus()
 		}
 		return
 	}
@@ -2980,26 +3114,12 @@ document.addEventListener('keydown', (e) => {
 	if (sheet) {
 		if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
 			e.preventDefault()
-			const form = sheet.querySelector('form')
-			if (form) return form.requestSubmit()
-			if (sheet.id === 'sheet-model') return sheet.querySelector('[data-apply-switch]:not(:disabled)')?.click()
-			if (sheet.id === 'sheet-run-bang') return $('run-bang-go')?.disabled ? null : $('run-bang-go')?.click()
-			if (sheet.id === 'sheet-confirm') return closeConfirm(true)
+			return submitSheetShortcut(sheet)
 		}
 		return
 	}
 
-	if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'k') {
-		e.preventDefault()
-		if (!isDesktop() && S.view !== 'list') go('list')
-		setTimeout(() => {
-			$('search')?.focus()
-			$('search')?.select()
-		}, 0)
-		return
-	}
-
-	if (e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey) {
+	if (e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey && (!isEditable(e.target) || e.target.classList.contains('xterm-helper-textarea'))) {
 		if (e.key === 'ArrowUp') {
 			e.preventDefault()
 			return switchBy(-1)
@@ -3014,9 +3134,7 @@ document.addEventListener('keydown', (e) => {
 
 	if (e.key === '/') {
 		e.preventDefault()
-		if (!isDesktop() && S.view !== 'list') go('list')
-		$('search')?.focus()
-		$('search')?.select()
+		workspace.command('search')
 	} else if (e.key === 'n' && !e.shiftKey) {
 		e.preventDefault()
 		openNewSheet()
@@ -3027,7 +3145,7 @@ document.addEventListener('keydown', (e) => {
 		e.preventDefault()
 		switchBy(1)
 	}
-})
+}, true)
 
 $('group-by').addEventListener('change', (e) => {
 	S.group = e.target.value
@@ -3037,15 +3155,21 @@ $('project-filter').addEventListener('change', (e) => {
 	S.filter = e.target.value
 	render()
 })
+$('search-hint').textContent = $('kbd-search').textContent
 $('search').addEventListener('input', (e) => {
 	S.query = e.target.value.trim().toLowerCase()
 	render()
 })
 $('search').addEventListener('keydown', (e) => {
+	if (e.key === 'ArrowDown' && isDesktop()) {
+		e.preventDefault()
+		return $('groups').querySelector('.card-open')?.focus()
+	}
 	if (e.key !== 'Enter' || e.isComposing) return
 	const firstResult = $('groups').querySelector('.card-open[data-open]')
 	if (!firstResult) return
 	e.preventDefault()
+	$('search').blur()
 	go('pane', firstResult.dataset.open)
 })
 
@@ -3053,6 +3177,11 @@ $('ask-input').value = textDraft('ask-input')
 $('new-prompt').value = textDraft('new-prompt')
 for (const id of ['text', 'ask-input', 'new-prompt']) renderPictures(id)
 $('new-prompt').addEventListener('input', () => saveTextDraft('new-prompt', $('new-prompt').value))
+$('ask-input').addEventListener('keydown', e => {
+	if (e.key !== 'Enter' || e.defaultPrevented || e.shiftKey || e.isComposing) return
+	e.preventDefault()
+	if (!e.repeat) $('ask').requestSubmit()
+})
 $('ask-input').addEventListener('input', () => {
 	cancelCountdown()
 	saveTextDraft('ask-input', $('ask-input').value)
@@ -3095,14 +3224,15 @@ $('composer').addEventListener('submit', (e) => {
 	sendReply()
 })
 $('text').addEventListener('keydown', (e) => {
-	if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+	if (e.key === 'Enter' && !e.defaultPrevented && !e.shiftKey && !e.isComposing) {
 		e.preventDefault()
 		sendReply()
 	}
 })
 $('text').addEventListener('input', () => {
 	cancelCountdown()
-	autoGrow($('text'))
+	cancelAnimationFrame(autoGrow.frame)
+	autoGrow.frame = requestAnimationFrame(() => autoGrow($('text')))
 	if (S.pane) saveTextDraft('text', $('text').value, S.pane, activeDraftIdentity)
 	renderSubmission('text')
 })
@@ -3196,7 +3326,7 @@ async function loadResumeChoices() {
 		if (request !== resumeRequest) return
 		picker.replaceChildren(new Option(threads.length ? 'Choose a conversation…' : 'No recent CLI conversations here', ''))
 		for (const t of threads) {
-			const active = allSessions().some((s) => s.nodeId === nodeId && s.threadId === t.id)
+			const active = t.open || allSessions().some((s) => s.nodeId === nodeId && s.threadId === t.id)
 			const opt = new Option([new Date(t.at).toLocaleDateString(), t.id.slice(-6), t.title || 'Untitled', active && '(open)'].filter(Boolean).join(' · '), t.id)
 			// Two live writers must not append to the same session file.
 			opt.disabled = active
@@ -3208,6 +3338,18 @@ async function loadResumeChoices() {
 }
 $('new-resume').addEventListener('change', loadResumeChoices)
 $('new-folder').addEventListener('change', loadResumeChoices)
+
+function renderPermissionModes(select, catalog, nodeId, harness) {
+	const modes = [...(catalog.modes || DEFAULT_CLAUDE_CATALOG.modes)]
+	if (NodeManager.get(nodeId)?.state?.defaultMode === 'full') {
+		// Claude's unrestricted mode has a separate consent screen. Keep Auto first.
+		modes.splice(harness === 'claude' ? 1 : 0, 0, { id: 'full', label: 'Full access · no approvals' })
+	}
+	const previous = select.dataset.harness === harness ? select.value : ''
+	select.dataset.harness = harness
+	select.replaceChildren(...modes.map(m => new Option(m.label, m.id)))
+	if (modes.some(m => m.id === previous)) select.value = previous
+}
 
 function renderNewHarnessUI(nodeId) {
 	const harness = renderHarnessButtons('new', nodeId)
@@ -3224,11 +3366,7 @@ function renderNewHarnessUI(nodeId) {
 		quotaEl.className = 'quota-hint mono hidden'
 		quotaEl.textContent = ''
 	}
-	const prevMode = $('new-mode').value
-	const modes = catalog.modes || DEFAULT_CLAUDE_CATALOG.modes
-	const mappedMode = harness === 'agy' && prevMode === 'acceptEdits' ? 'accept-edits' : harness === 'claude' && prevMode === 'accept-edits' ? 'acceptEdits' : prevMode
-	const selectedMode = modes.some((m) => m.id === mappedMode) ? mappedMode : modes[0]?.id || 'auto'
-	$('new-mode').innerHTML = modes.map((m) => `<option value="${esc(m.id)}" ${m.id === selectedMode ? 'selected' : ''}>${esc(m.label)}</option>`).join('')
+	renderPermissionModes($('new-mode'), catalog, nodeId, harness)
 
 	const defaults = harness === 'codex' ? hInfo.defaults : harness === 'agy' ? hInfo?.defaults || { label: 'Neon', effort: 'high' } : NodeManager.get(nodeId)?.state?.defaultModel || { model: 'Default', effort: 'default' }
 	$('new-model-default').textContent = harness === 'codex' ? 'CLI default unless selected' : `Default: ${harness === 'agy' ? defaults.displayName || defaults.label || 'Default' : defaults.model}`
@@ -3242,6 +3380,7 @@ function populateNewForNode(nodeId, useLaunchOverrides = false) {
 	const folders = st?.folders || []
 	const home = st?.workRoot || ''
 	const chosen = (useLaunchOverrides && folders.includes(S.launch.folder) ? S.launch.folder : null) || st?.lastFolder || folders[0]
+	$('new-shell').classList.toggle('hidden', !st?.node?.hasShell || !desktopDevice())
 	$('new-folder').innerHTML = folders.map((f) => `<option value="${esc(f)}" ${f === chosen ? 'selected' : ''}>${esc(f === home ? rootLabel(home) : f.replace(`${home}/`, ''))}</option>`).join('')
 	const harness = activeLaunchHarness(nodeId)
 	$('new-harness').value = harness
@@ -3249,6 +3388,7 @@ function populateNewForNode(nodeId, useLaunchOverrides = false) {
 	const initFam = useLaunchOverrides ? findFamilyInCatalog(catalog, S.launch.model)?.family || '' : ''
 	$('new-model').value = initFam
 	$('new-effort').value = useLaunchOverrides ? S.launch.effort : ''
+	$('new-mode').replaceChildren()
 	renderNewHarnessUI(nodeId)
 	const presets = st?.presets || []
 	const presetsEl = $('new-presets')
@@ -3263,7 +3403,8 @@ function populateNewForNode(nodeId, useLaunchOverrides = false) {
 
 function openNewSheet() {
 	const allNodes = NodeManager.all()
-	const defaultId = launchNodeId()
+	const source = isDesktop() && byKey(S.pane)
+	const defaultId = source?.nodeId || launchNodeId()
 	const nodeWrap = $('new-node-wrap')
 	if (allNodes.length > 1) {
 		nodeWrap.classList.remove('hidden')
@@ -3278,6 +3419,7 @@ function openNewSheet() {
 		$('new-node').innerHTML = `<option value="primary" selected>primary</option>`
 	}
 	populateNewForNode($('new-node').value || 'primary', true)
+	if (source && [...$('new-folder').options].some(o => o.value === source.folder)) $('new-folder').value = source.folder
 	$('sheet-new').classList.remove('hidden')
 	// Do not auto-pop the mobile keyboard over the model/folder pickers.
 	if (!matchMedia('(pointer: coarse)').matches) setTimeout(() => $('new-prompt').focus(), 50)
@@ -3332,6 +3474,7 @@ $('new-form').addEventListener('submit', async (e) => {
 		}
 		S.launch.harness = harness
 		$('sheet-new').classList.add('hidden')
+		workspace.focus()
 		const newerDraft = $('new-prompt').value === draft ? '' : $('new-prompt').value
 		$('new-form').reset()
 		$('new-prompt').value = newerDraft
@@ -3345,12 +3488,21 @@ $('new-form').addEventListener('submit', async (e) => {
 
 let sessionMenu = null
 const sessionGroups = $('groups')
+sessionGroups.addEventListener('keydown', e => {
+	if (!isDesktop() || !['ArrowUp','ArrowDown'].includes(e.key) || !e.target.matches('.card-open')) return
+	e.preventDefault()
+	const rows = [...sessionGroups.querySelectorAll('.card-open')]
+	const at = rows.indexOf(e.target)
+	if (at === 0 && e.key === 'ArrowUp') return $('search').focus()
+	rows[at + (e.key === 'ArrowUp' ? -1 : 1)]?.focus()
+})
 const sessionMenuBody = $('menu-body')
 sessionMenuBody.setAttribute('role', 'dialog')
 sessionMenuBody.setAttribute('aria-modal', 'true')
 sessionMenuBody.setAttribute('aria-labelledby', 'session-menu-title')
 
 function restoreSessionMenuFocus(menu) {
+	if (workspace.live() && menu?.trigger?.id === 'terminal-menu') return workspace.focus()
 	if (!menu || topOpenSheet()) return
 	let trigger = menu.trigger
 	if (!trigger.isConnected) {
@@ -3360,18 +3512,20 @@ function restoreSessionMenuFocus(menu) {
 			trigger = S.pane === menu.key ? document.querySelector('[data-pane-menu]') : null
 		}
 	}
-	if (!trigger?.getClientRects().length) trigger = $('search')
+	if (!trigger?.getClientRects().length) trigger = $(isDesktop() ? 'find-session' : 'search')
 	trigger?.focus({ preventScroll: true })
 }
 
 function openSessionMenu(key, trigger) {
+	if (topOpenSheet()?.id === 'sheet-sessions') closeSheet($('sheet-sessions'))
 	if (topOpenSheet()) return false
 	const s = byKey(key)
 	if (!s) return false
 	sessionMenu = { key: s.key, trigger }
-	const item = (action, text, cls = '') => `<button class="menu-item ${cls}" data-menu="${action}">${text}</button>`
+	const item = (action, text, cls = '') => s.transport === 'cmux' && ['handoff','rename','fit','release','kill'].includes(action) ? '' : `<button class="menu-item ${cls}" data-menu="${action}">${text}</button>`
 	sessionMenuBody.innerHTML = `<h2 class="label" id="session-menu-title">${esc(label(s))}${NodeManager.multi() ? ` · ${esc(s.nodeName)}` : ''}</h2>
 		${s.title ? `<div class="menu-task">${esc(s.title)}</div>` : ''}
+		${item('close', 'Close to history')}
 		${item('handoff', 'Hand off to another machine…')}
 		${item('pin', s.pinned ? 'Unpin' : 'Pin to the top')}
 		${s.snoozedUntil ? item('unsnooze', 'Stop snoozing') : item('snooze30', 'Snooze for 30 minutes') + item('snooze120', 'Snooze for 2 hours')}
@@ -3407,6 +3561,7 @@ sessionMenuBody.addEventListener('click', async (e) => {
 	closeSheet($('sheet-menu'))
 	if (!s) return toast('This session is no longer available.')
 	try {
+		if (action === 'close') return workspace.close(s)
 		if (action === 'handoff') {
 			openHandoffSheet(s)
 			return $('handoff-targets').querySelector('button.on')?.focus({ preventScroll: true })
@@ -3429,7 +3584,7 @@ sessionMenuBody.addEventListener('click', async (e) => {
 			const ok = await confirmation
 			restoreSessionMenuFocus(menu)
 			if (!ok) return
-			await api('kill', { pane: s.paneId }, s.nodeId)
+			await api('kill', { pane: s.paneId, created: s.created, session: s.session }, s.nodeId)
 			if (S.pane === s.key) go('list')
 		}
 		if (S.pane === s.key) S.termText = null
@@ -3629,11 +3784,7 @@ function populateHandoffHarness(targetNodeId) {
 		quotaEl.className = 'quota-hint mono hidden'
 		quotaEl.textContent = ''
 	}
-	const modes = catalog.modes || DEFAULT_CLAUDE_CATALOG.modes
-	const prevMode = $('handoff-mode').value
-	const mappedMode = harness === 'agy' && prevMode === 'acceptEdits' ? 'accept-edits' : harness === 'claude' && prevMode === 'accept-edits' ? 'acceptEdits' : prevMode
-	const selectedMode = modes.some((m) => m.id === mappedMode) ? mappedMode : modes[0]?.id || 'auto'
-	$('handoff-mode').innerHTML = modes.map((m) => `<option value="${esc(m.id)}" ${m.id === selectedMode ? 'selected' : ''}>${esc(m.label)}</option>`).join('')
+	renderPermissionModes($('handoff-mode'), catalog, targetNodeId, harness)
 
 	const defaults = harness === 'codex' ? hInfo.defaults : harness === 'agy' ? hInfo?.defaults || { displayName: 'Neon', label: 'Neon', effort: 'high' } : NodeManager.get(targetNodeId)?.state?.defaultModel || { model: 'Default', effort: 'default' }
 	const families = catalog.families || DEFAULT_CLAUDE_CATALOG.families
@@ -3646,6 +3797,7 @@ function populateHandoffHarness(targetNodeId) {
 }
 
 function populateHandoffTarget(targetNodeId) {
+	$('handoff-mode').replaceChildren()
 	const node = NodeManager.nodes.get(targetNodeId)
 	if (!handoffAllowed(handoffCtx.source, node)) return
 	$('handoff-target-node').value = node.id
@@ -3814,6 +3966,49 @@ $('handoff-form').addEventListener('submit', async (e) => {
 
 let voiceState = 'idle' // 'idle' | 'requesting' | 'listening' | 'transcribing'
 let activeVoice = null
+let failedVoice = null
+
+function forgetVoiceRetry() {
+	clearTimeout(forgetVoiceRetry.timer)
+	failedVoice = null
+	$('voice-retry')?.remove()
+}
+
+function offerVoiceRetry(ctx, blob, message) {
+	forgetVoiceRetry()
+	failedVoice = { ctx, blob }
+	const bar = document.createElement('div')
+	bar.id = 'voice-retry'
+	bar.className = 'voice-bar'
+	bar.setAttribute('role', 'alert')
+	bar.style.cssText = 'position:fixed;z-index:9999;left:50%;bottom:max(10px,env(safe-area-inset-bottom));transform:translateX(-50%);width:min(94%,560px);margin:0;border-radius:16px'
+	bar.innerHTML = '<span style="flex:1;min-width:0;overflow-wrap:anywhere;padding-left:8px"></span><button type="button" class="vbtn vdone">Retry</button><button type="button" class="vbtn vcancel" aria-label="Discard voice recording">✕</button>'
+	bar.firstChild.textContent = message
+	bar.querySelector('.vcancel').onclick = forgetVoiceRetry
+	bar.querySelector('.vdone').onclick = () => {
+		if (voiceState !== 'idle') return toast('Finish the current recording first.')
+		if (ctx.target.id !== 'text' && !voiceContextMatches(ctx)) return toast('Return to the original draft first.')
+		forgetVoiceRetry()
+		activeVoice = ctx
+		transcribeVoice(ctx, blob, null, true)
+	}
+	document.body.append(bar)
+	forgetVoiceRetry.timer = setTimeout(forgetVoiceRetry, 5 * 60_000)
+}
+
+function clearVoiceOnLogout() {
+	forgetVoiceRetry()
+	if (activeVoice) {
+		activeVoice.cancelled = true
+		activeVoice.live?.cancel()
+		activeVoice.abort?.abort()
+		cancelVoice()
+	}
+}
+
+function voiceNodeId(target) {
+	return target.id === 'handoff-prompt' ? handoffCtx.source?.nodeId : pictureTarget(target.id)
+}
 
 function leaveVoiceRoute() {
 	cancelCountdown()
@@ -3824,9 +4019,11 @@ function leaveVoiceRoute() {
 }
 
 function voiceContextMatches(ctx) {
-	if (ctx.leftRoute || ctx.hash !== location.hash) return false
-	if (ctx.target.id === 'ask-input') return ctx.launchNodeId === launchNodeId()
-	if (ctx.target.id === 'text') return ctx.paneKey === S.pane
+	if (ctx.leftRoute || ctx.hash !== location.hash || !S.authed || ctx.node.id !== voiceNodeId(ctx.target)) return false
+	if (ctx.nodeURL !== ctx.node.url || NodeManager.nodes.get(ctx.node.id) !== ctx.node) return false
+	if (ctx.target.id === 'text') return ctx.paneKey === S.pane && ctx.draftIdentity === activeDraftIdentity
+	if (ctx.target.id === 'handoff-prompt') return ctx.handoffSource === handoffCtx.source && topOpenSheet()?.id === 'sheet-handoff'
+	if (ctx.target.id === 'new-prompt') return topOpenSheet()?.id === 'sheet-new'
 	return true
 }
 
@@ -3860,17 +4057,28 @@ function showVoiceBar(target, state, elapsedSec = 0) {
 }
 
 function stopVoice() {
-	if (voiceState === 'listening' && activeVoice?.recorder?.state === 'recording') {
-		activeVoice.cancelled = false
-		activeVoice.recorder.stop()
-	}
+	if (voiceState === 'requesting' && activeVoice) activeVoice.cancelled = true
+	if (activeVoice?.recorder?.state === 'recording') activeVoice.recorder.stop()
 }
 
 function cancelVoice() {
-	if (voiceState === 'listening' && activeVoice?.recorder?.state === 'recording') {
-		activeVoice.cancelled = true
-		activeVoice.recorder.stop()
-	}
+	if (!activeVoice) return
+	activeVoice.cancelled = true
+	activeVoice.live?.cancel()
+	stopVoice()
+}
+
+window.deckVoice = (action = 'toggle') => {
+	if (!S.authed) return
+	if (action === 'cancel') return cancelVoice()
+	if (action === 'stop' || (action === 'toggle' && activeVoice)) return stopVoice()
+	if (voiceState !== 'idle' || !['start', 'toggle'].includes(action)) return
+	const sheet = topOpenSheet()
+	const id = sheet ? ({ 'sheet-new': 'new-prompt', 'sheet-handoff': 'handoff-prompt' })[sheet.id]
+		: S.view === 'pane' ? 'text' : S.view === 'list' ? 'ask-input' : null
+	if (!id) return toast('Open a session or a new prompt to dictate.')
+	const btn = [...document.querySelectorAll('button[data-mic="' + id + '"]')].find(el => el.getClientRects().length)
+	if (btn) void startVoice($(id), btn, { holdMode: action === 'start' })
 }
 
 async function startVoice(target, button, { holdMode = false } = {}) {
@@ -3883,11 +4091,14 @@ async function startVoice(target, button, { holdMode = false } = {}) {
 	}
 	cancelCountdown()
 	const pane = parsePaneKey(S.pane)
-	const nodeId = target.id === 'handoff-prompt' ? handoffCtx.source?.nodeId : pane?.nodeId || 'primary'
+	const nodeId = voiceNodeId(target)
 	const node = NodeManager.get(nodeId)
-	if (node?.id !== nodeId) return toast('The transcription machine is unavailable.')
+	if (node?.id !== nodeId || node.status !== 'online') return toast('The transcription machine is unavailable.')
+	if (node.state?.node?.hasWhisper === false && node.state.node.hasVoiceio === false)
+		return toast('Voice is not configured on ' + NodeManager.displayName(node) + '.')
+	if (failedVoice) return toast('Retry or discard the last recording first.')
 	const ctx = {
-		target,
+		target, node, nodeURL: node.url,
 		paneKey: pane?.key,
 		draftIdentity: target.id === 'text' ? activeDraftIdentity : null,
 		promptFingerprint: target.id === 'text' ? byKey(pane?.key)?.prompt?.fingerprint : undefined,
@@ -3899,30 +4110,54 @@ async function startVoice(target, button, { holdMode = false } = {}) {
 	}
 	activeVoice = ctx
 	voiceState = 'requesting'
-	let stream
+	let stream, recorder, audio, analyser
+	const chunks = []
+	const release = () => {
+		stream?.getTracks().forEach((track) => track.stop())
+		audio?.close().catch(() => {})
+	}
 	try {
 		stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } })
-	} catch {
+		if (ctx.cancelled || !voiceContextMatches(ctx)) throw new Error()
+		const mimeType = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4'].find((type) => MediaRecorder.isTypeSupported(type))
+		recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined)
+		recorder.ondataavailable = (e) => e.data.size && chunks.push(e.data)
+		audio = new AudioContext()
+		if (audio.state === 'suspended') void audio.resume().catch(() => {})
+		analyser = audio.createAnalyser()
+		analyser.fftSize = 1024
+		const source = audio.createMediaStreamSource(stream)
+		source.connect(analyser)
+		if (node.state?.node?.hasVoiceio && window.startVoiceStream) {
+			ctx.live = await window.startVoiceStream(audio, source, NodeManager.apiUrl(node, 'voice'), node.token, (text) => {
+				if (activeVoice !== ctx || !voiceContextMatches(ctx) || !text) return
+				ctx.previewed = true
+				const mid = voiceContainers(target).bar.querySelector('.vmid')
+				if (!mid) return
+				let line = mid.querySelector('.interim')
+				if (!line) {
+					line = document.createElement('span')
+					line.className = 'interim'
+					line.style.cssText = 'overflow:hidden;white-space:nowrap;min-width:0'
+					mid.replaceChildren(line)
+				}
+				line.textContent = text
+				line.scrollLeft = line.scrollWidth
+			})
+		}
+		if (ctx.cancelled || !voiceContextMatches(ctx)) throw new Error()
+		recorder.start(200)
+	} catch (error) {
+		ctx.live?.cancel()
+		release()
 		activeVoice = null
 		voiceState = 'idle'
-		return toast('Allow the microphone for this site: Chrome → ⋮ → Settings → Site settings → Microphone.')
-	}
-	if (!voiceContextMatches(ctx) || ctx.cancelled) {
-		stream.getTracks().forEach((track) => track.stop())
-		activeVoice = null
-		voiceState = 'idle'
+		if (!ctx.cancelled && voiceContextMatches(ctx)) toast(error.name === 'NotAllowedError'
+			? 'Allow microphone access for Deck in your browser and system settings.'
+			: 'Could not start the microphone. Check the input device and try again.')
 		return
 	}
 	navigator.vibrate?.(25)
-	const mimeType = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4'].find((type) => MediaRecorder.isTypeSupported(type))
-	const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined)
-	const chunks = []
-	recorder.ondataavailable = (e) => e.data.size && chunks.push(e.data)
-
-	const audio = new AudioContext()
-	const analyser = audio.createAnalyser()
-	analyser.fftSize = 1024
-	audio.createMediaStreamSource(stream).connect(analyser)
 	const samples = new Float32Array(analyser.fftSize)
 	const started = performance.now()
 	let heard = false
@@ -3935,6 +4170,10 @@ async function startVoice(target, button, { holdMode = false } = {}) {
 	showVoiceBar(target, 'listening', 0)
 
 	const meter = setInterval(() => {
+		if (!voiceContextMatches(ctx)) {
+			if (recorder.state === 'recording') cancelVoice()
+			return
+		}
 		analyser.getFloatTimeDomainData(samples)
 		const level = Math.sqrt(samples.reduce((sum, v) => sum + v * v, 0) / samples.length)
 		const now = performance.now()
@@ -3973,71 +4212,83 @@ async function startVoice(target, button, { holdMode = false } = {}) {
 
 	recorder.onstop = async () => {
 		clearInterval(meter)
-		stream.getTracks().forEach((track) => track.stop())
-		audio.close().catch(() => {})
 		button.classList.remove('on')
-		const wasCancelled = ctx.cancelled
-		const shortHold = ctx.holdMode && performance.now() - started < 350
-		if (wasCancelled) {
+		if (ctx.cancelled || !S.authed || (!heard && !ctx.previewed && !ctx.holdMode && audio.state === 'running')) {
+			ctx.live?.cancel()
+			release()
 			activeVoice = null
 			voiceState = 'idle'
 			showVoiceBar(target, 'idle')
-			return toast('Recording discarded')
+			if (S.authed) toast(ctx.cancelled ? 'Recording discarded' : 'No speech detected. Hold the microphone for quiet speech.')
+			return
 		}
-		if (!heard && !shortHold) {
-			activeVoice = null
-			voiceState = 'idle'
-			showVoiceBar(target, 'idle')
-			return toast('I did not hear anything. Tap or hold the microphone and speak.')
-		}
-		voiceState = 'transcribing'
-		if (!ctx.leftRoute) showVoiceBar(target, 'transcribing')
-		try {
-			const blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' })
-			if (NodeManager.get(node.id) !== node) throw new Error('The transcription machine changed. Record again.')
+		const live = ctx.live?.stop()
+		// Keep the audio graph alive just long enough to flush the last PCM frame.
+		stream.getTracks().forEach((track) => track.stop())
+		if (live) setTimeout(release, 300)
+		else release()
+		const blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' })
+		ctx.recorder = null
+		await transcribeVoice(ctx, blob, live)
+	}
+}
+
+async function transcribeVoice(ctx, blob, live, retry = false) {
+	const { target, node } = ctx
+	voiceState = 'transcribing'
+	if (voiceContextMatches(ctx)) showVoiceBar(target, 'transcribing')
+	const check = () => !ctx.cancelled && S.authed && NodeManager.get(node.id) === node && ctx.nodeURL === node.url
+	try {
+		let spoken = ((await live) || '').trim()
+		if (!check()) return
+		if (!spoken) {
+			if (!blob.size) return toast('No audio captured. Check the microphone.')
 			const headers = { 'content-type': blob.type, 'x-board': '1' }
 			if (!node.primary && node.token) headers.authorization = `Bearer ${node.token}`
-			const res = await fetch(NodeManager.apiUrl(node, `transcribe?lang=${encodeURIComponent(settings.lang)}`), {
-				method: 'POST',
-				headers,
-				credentials: node.primary ? 'same-origin' : 'omit',
-				body: blob,
-			})
-			const data = await res.json().catch(() => ({ error: 'The board did not answer. Try again.' }))
-			if (!res.ok) throw new Error(data.error)
-			if (!S.authed) return
-			const spoken = (data.text || '').trim()
-			if (!spoken) return toast('I could not make out any words. Try again.')
-			if (data.fallback) toast('voiceio offline — used local Whisper')
-			if (target.id === 'text' && (S.pane !== ctx.paneKey || (ctx.draftIdentity && activeDraftIdentity !== ctx.draftIdentity))) {
-				const drafts = ctx.draftIdentity ? savedTextDrafts : S.drafts
-				const before = drafts.get(ctx.draftIdentity || ctx.paneKey)?.text.trim()
-				saveTextDraft('text', [before, spoken].filter(Boolean).join(' '), ctx.paneKey, ctx.draftIdentity)
-				return toast('Voice saved to the original session draft')
-			}
-			if (ctx.handoffSource && handoffCtx.source !== ctx.handoffSource) return toast('Handoff changed during transcription')
-			const before = target.value.trim()
-			target.value = [before, spoken].filter(Boolean).join(' ')
-			if (target.id === 'text') {
-				autoGrow(target)
-				if (ctx.paneKey) saveTextDraft('text', target.value, ctx.paneKey)
-				renderSubmission('text')
-			} else if (['ask-input', 'new-prompt'].includes(target.id)) {
-				saveTextDraft(target.id, target.value)
-				if (target.id === 'ask-input') renderPictures(target.id)
-			}
-			showVoiceBar(target, 'idle')
-			if (voiceContextMatches(ctx)) afterSpeech(ctx, spoken, before)
-		} catch (error) {
-			toast(error.message)
-		} finally {
-			activeVoice = null
-			voiceState = 'idle'
-			showVoiceBar(target, 'idle')
+			ctx.abort = new AbortController()
+			const timeout = setTimeout(() => ctx.abort.abort(), 150_000)
+			try {
+				const res = await fetch(NodeManager.apiUrl(node, `transcribe?lang=${encodeURIComponent(settings.lang)}`), {
+					method: 'POST', headers, credentials: node.primary ? 'same-origin' : 'omit',
+					body: blob, signal: ctx.abort.signal, redirect: 'error',
+				})
+				const data = await res.json().catch(() => ({ error: 'No response from the board.' }))
+				if (!res.ok) throw new Error(data.error || 'Transcription failed.')
+				spoken = (data.text || '').trim()
+				if (data.fallback) toast('VoiceIO unavailable. Used local Whisper.')
+			} finally { clearTimeout(timeout) }
 		}
+		if (!check()) return
+		if (!spoken) return toast('No words recognized. Try again.')
+		if (target.id === 'text' && (S.pane !== ctx.paneKey || activeDraftIdentity !== ctx.draftIdentity)) {
+			const drafts = ctx.draftIdentity ? savedTextDrafts : S.drafts
+			const before = drafts.get(ctx.draftIdentity || ctx.paneKey)?.text.trim()
+			saveTextDraft('text', [before, spoken].filter(Boolean).join(' '), ctx.paneKey, ctx.draftIdentity)
+			return toast('Voice saved to the original session draft')
+		}
+		if (target.id !== 'text' && !voiceContextMatches(ctx)) return toast('The original voice prompt is no longer open.')
+		const before = target.value.trim()
+		target.value = [before, spoken].filter(Boolean).join(' ')
+		if (target.id === 'text') {
+			autoGrow(target)
+			saveTextDraft('text', target.value, ctx.paneKey, ctx.draftIdentity)
+			renderSubmission('text')
+		} else if (['ask-input', 'new-prompt'].includes(target.id)) {
+			saveTextDraft(target.id, target.value)
+			if (target.id === 'ask-input') renderPictures(target.id)
+		}
+		showVoiceBar(target, 'idle')
+		if (target.id === 'text' && workspace.live()) workspace.edit(true)
+		if (retry) target.focus()
+		else if (voiceContextMatches(ctx)) afterSpeech(ctx, spoken, before)
+	} catch (error) {
+		if (check()) offerVoiceRetry(ctx, blob, error.message || 'Transcription failed.')
+	} finally {
+		ctx.live = ctx.abort = null
+		activeVoice = null
+		voiceState = 'idle'
+		showVoiceBar(target, 'idle')
 	}
-
-	recorder.start(200)
 }
 
 // Dual gesture on all mic buttons: quick tap = hands-free auto-stop; press & hold (>=350ms) = push-to-talk.
@@ -4125,10 +4376,10 @@ function voiceCommand(text, where) {
 	if (where === 'pane' && /^(compact|compact chat|slash compact)$/.test(n)) return ['Compacting…', () => sendReply('/compact')]
 	if (where === 'pane' && /^(clear|clear chat|slash clear)$/.test(n)) return ['Clearing…', () => sendReply('/clear')]
 	if (where === 'pane' && /^(terminal|show terminal|terminal view)$/.test(n)) {
-		return ['Terminal view', () => { settings.mode = 'terminal'; saveSettings(); S.termText = null; renderPane(); tick() }]
+		return ['Terminal view', () => changeMode('terminal')]
 	}
 	if (where === 'pane' && /^(chat|show chat|chat view)$/.test(n)) {
-		return ['Chat view', () => { settings.mode = 'chat'; saveSettings(); renderPane(); tick() }]
+		return ['Chat view', () => changeMode('chat')]
 	}
 
 	// Cancel queued model switch
@@ -4225,7 +4476,7 @@ function findSession(query) {
 	let best = null
 	for (const s of allSessions()) {
 		if (s.session === words.join('-')) return s
-		const hay = [s.session, s.title, s.project, s.nodeName].join(' ').toLowerCase().replace(/-/g, ' ')
+		const hay = [s.transport, isDesktop() && workspace.ownerName(s), s.session, s.title, s.project, s.nodeName].join(' ').toLowerCase().replace(/-/g, ' ')
 		const score = words.filter((w) => hay.includes(w)).length / words.length
 		if (score >= 0.5 && (!best || score > best.score)) best = { s, score }
 	}
@@ -4251,6 +4502,7 @@ function afterSpeech(ctx, spoken, before) {
 			saveTextDraft(target.id, before)
 			renderPictures(target.id)
 		}
+		if (target.id === 'text' && workspace.live()) workspace.focus()
 		navigator.vibrate?.([20, 30, 20])
 		toast(command[0])
 		return command[1]()
@@ -4339,19 +4591,53 @@ if ('serviceWorker' in navigator) {
 }
 
 let installPrompt = null
+const installed = () => window.__DECK_MAC__ || navigator.standalone || matchMedia('(display-mode: standalone)').matches
+async function promptInstall() {
+	if (!installPrompt) return
+	const event = installPrompt
+	installPrompt = null
+	$('install-shortcut').classList.add('hidden')
+	try { await event.prompt() } catch { toast('Use the install option in your browser menu.') }
+	if (S.view === 'settings') renderSettings()
+}
+window.addEventListener('appinstalled', () => {
+	installPrompt = null
+	$('install-shortcut').classList.add('hidden')
+	toast('Whisperer Deck installed')
+})
 window.addEventListener('beforeinstallprompt', (e) => {
 	e.preventDefault()
 	installPrompt = e
+	$('install-shortcut').classList.toggle('hidden', Boolean(installed()))
 	if (S.view === 'settings') renderSettings()
 })
 
 // ---------- settings & multi-machine management
 
-function openVoiceioSheet() {
-	const vio = NodeManager.get('primary').state?.voiceio || {}
-	$('voiceio-url').value = vio.url || ''
+let voiceSettingsHost = null
+const voiceChecks = new WeakMap()
+function voiceSettings() {
+	return NodeManager.all().map((n) => {
+		const vio = n.state?.voiceio
+		const hint = [vio?.url, vio?.hasToken && 'token set', vio?.fromEnv && 'environment', n.state?.node?.hasWhisper && 'local Whisper', voiceChecks.get(n)].filter(Boolean).join(' · ')
+		const name = esc(NodeManager.displayName(n))
+		return `<div class="setting"><div class="txt">${name} · VoiceIO<small>${esc(hint || (n.status === 'online' ? 'No engine configured' : n.status))}</small></div>
+			<div style="display:flex;gap:6px;flex:none">
+				${vio?.url ? `<button type="button" class="btn small" data-voice-test="${esc(n.id)}">Test</button>` : ''}
+				${n.status === 'online' && !vio?.fromEnv ? `<button type="button" class="btn small" data-voice-edit="${esc(n.id)}">${vio?.url ? 'Edit' : 'Set up'}</button>` : ''}
+			</div></div>`
+	}).join('')
+}
+
+function openVoiceioSheet(id) {
+	const node = NodeManager.nodes.get(id)
+	if (!node || node.status !== 'online') return toast('Machine unavailable.')
+	voiceSettingsHost = { node, url: node.url }
+	const vio = node.state?.voiceio || {}
+	$('sheet-voiceio').querySelector('h2').textContent = NodeManager.displayName(node) + ' · VoiceIO'
+	$('voiceio-url').value = vio.url || 'http://127.0.0.1:8788'
 	$('voiceio-token').value = ''
-	$('voiceio-token').placeholder = vio.hasToken ? 'Token saved (leave blank to keep)' : 'Optional Bearer token'
+	$('voiceio-token').placeholder = vio.hasToken ? 'Leave blank to keep token for this URL' : 'Optional Bearer token'
 	const st = $('voiceio-test-status')
 	st.className = 'voiceio-status mono hidden'
 	st.textContent = ''
@@ -4359,60 +4645,60 @@ function openVoiceioSheet() {
 	if (isFinePointer()) setTimeout(() => $('voiceio-url')?.focus(), 40)
 }
 
+function voiceSettingsNode() {
+	const { node, url } = voiceSettingsHost
+	if (NodeManager.nodes.get(node.id) !== node || node.url !== url || node.status !== 'online') throw new Error('Machine changed. Open VoiceIO settings again.')
+	return node
+}
+
+function voiceStatusLabel(res) {
+	return res.ok ? ['Connected', res.model, res.device].filter(Boolean).join(' · ') : res.error || 'VoiceIO unavailable'
+}
+
 $('voiceio-test-btn').addEventListener('click', async () => {
 	const st = $('voiceio-test-status')
+	const host = voiceSettingsHost
 	const url = normalizeUrl($('voiceio-url').value)
 	const tokenVal = $('voiceio-token').value.trim()
 	st.className = 'voiceio-status mono'
 	st.textContent = 'Testing connection…'
 	try {
-		const payload = { ...(url ? { url } : {}), ...(tokenVal ? { token: tokenVal } : {}) }
-		const res = await api('voiceio/test', payload, 'primary')
-		if (res.ok) {
-			const detail = [res.model, res.device].filter(Boolean).join(' · ') || 'ready'
-			st.className = 'voiceio-status mono ok'
-			st.textContent = `Connected · ${detail}`
-			S.voiceioStatus = `Connected · ${detail}`
-		} else {
-			st.className = 'voiceio-status mono err'
-			st.textContent = `voiceio offline — will use Whisper fallback (${res.error || 'unreachable'})`
-		}
+		const res = await api('voiceio/test', { url, ...(tokenVal ? { token: tokenVal } : {}) }, voiceSettingsNode().id)
+		if (host !== voiceSettingsHost) return
+		st.className = 'voiceio-status mono ' + (res.ok ? 'ok' : 'err')
+		st.textContent = voiceStatusLabel(res)
 	} catch (error) {
+		if (host !== voiceSettingsHost) return
 		st.className = 'voiceio-status mono err'
 		st.textContent = error.message
 	}
 })
 
-$('voiceio-clear-btn').addEventListener('click', async () => {
+async function saveVoiceConfig(clear) {
+	const host = voiceSettingsHost
+	const url = clear ? '' : normalizeUrl($('voiceio-url').value)
+	const token = $('voiceio-token').value.trim()
 	try {
-		await api('prefs', { voiceio: null }, 'primary')
-		await Promise.allSettled(NodeManager.authed().filter((n) => !n.primary).map((n) => api('prefs', { voiceio: null }, n.id)))
-		S.voiceioStatus = null
-		$('sheet-voiceio').classList.add('hidden')
-		toast('Cleared voiceio server — using local Whisper')
-		await refreshAllStates()
+		const node = voiceSettingsNode()
+		const voiceio = url ? { url, ...(token ? { token } : {}) } : null
+		await api('prefs', { voiceio }, node.id)
+		voiceChecks.delete(node)
+		if (host === voiceSettingsHost) {
+			$('voiceio-token').value = ''
+			$('sheet-voiceio').classList.add('hidden')
+		}
+		toast(NodeManager.displayName(node) + (url ? ' · VoiceIO saved' : ' · VoiceIO cleared'))
+		await NodeManager.refreshState(node)
 		renderSettings()
 	} catch (error) {
 		toast(error.message)
 	}
-})
+}
 
-$('voiceio-form').addEventListener('submit', async (e) => {
+$('voiceio-clear-btn').addEventListener('click', () => saveVoiceConfig(true))
+$('voiceio-form').addEventListener('submit', (e) => {
 	e.preventDefault()
-	const url = normalizeUrl($('voiceio-url').value)
-	const tokenInput = $('voiceio-token').value
-	const payload = url ? { voiceio: { url, ...(tokenInput !== '' ? { token: tokenInput.trim() } : {}) } } : { voiceio: null }
-	try {
-		await api('prefs', payload, 'primary')
-		await Promise.allSettled(NodeManager.authed().filter((n) => !n.primary).map((n) => api('prefs', payload, n.id)))
-		S.voiceioStatus = null
-		$('sheet-voiceio').classList.add('hidden')
-		toast(url ? 'Saved voiceio server' : 'Cleared voiceio server')
-		await refreshAllStates()
-		renderSettings()
-	} catch (error) {
-		toast(error.message)
-	}
+	saveVoiceConfig(false)
 })
 
 function openNodeSheet(existing = null) {
@@ -4455,7 +4741,6 @@ $('node-form').addEventListener('submit', async (e) => {
 		$('node-form').reset()
 		toast(`Connected ${NodeManager.displayName(node)}`)
 		await NodeManager.refreshState(node)
-		await NodeManager.refreshJobs(node)
 		NodeManager.connectSSE(node)
 		resyncPush()
 		renderSettings()
@@ -4470,7 +4755,7 @@ async function renderSettings() {
 	const permission = pushSupported ? Notification.permission : 'unsupported'
 	const pushText = !pushSupported ? 'Not supported in this browser' : permission === 'denied' ? 'Blocked in Chrome settings' : subscription ? 'On for this device' : 'Off for this device'
 	const notify = primary.state?.notify || { needsYou: true, done: true }
-	const standalone = matchMedia('(display-mode: standalone)').matches
+	const standalone = installed()
 	const toggle = (id, title, hint, on) => `<div class="setting"><div class="txt">${title}<small>${hint}</small></div><label class="switch"><input type="checkbox" id="${id}" ${on ? 'checked' : ''}><span></span></label></div>`
 	$('settings-body').innerHTML = `
 		<div class="section"><h2 class="label">Appearance</h2></div>
@@ -4491,65 +4776,94 @@ async function renderSettings() {
 		</div>
 		<div class="section"><h2 class="label">Voice</h2></div>
 		<div class="group">
-			<div class="setting"><div class="txt">voiceio server<small>${primary.state?.voiceio?.url ? `${esc(primary.state.voiceio.url)}${primary.state.voiceio.hasToken ? ' · token set' : ''}${primary.state.voiceio.fromEnv ? ' · env' : ''}` : 'Not configured — using local Whisper on each machine.'}${S.voiceioStatus ? `<br><b>${esc(S.voiceioStatus)}</b>` : ''}</small></div>
-				<div style="display:flex;gap:6px;flex:none">${primary.state?.voiceio?.url ? '<button type="button" class="btn small" id="voiceio-quick-test">Test</button>' : ''}<button type="button" class="btn small" id="voiceio-configure">${primary.state?.voiceio?.url ? 'Edit' : 'Set up'}</button></div></div>
-			<div class="setting"><div class="txt">Fallback engine<small>Local Whisper on each machine when voiceio is offline or unset. Tap mic for hands-free, or hold to talk.</small></div></div>
+			${voiceSettings()}
 			${toggle('voice-autosend', 'Send after speaking', 'Sends 2 seconds after you stop, unless you tap Edit.', settings.autoSend)}
 			<div class="setting"><div class="txt">Language<small>A fixed language is faster and more accurate than detection.</small></div><select id="voice-lang">${LANGS.map(([v, t]) => `<option value="${v}" ${settings.lang === v ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
 			<div class="setting"><div class="txt">Commands<small>“yes” / “no” / “option two”, “stop”, “use opus high”, “fable max”, “set effort to xhigh”, “compact”, “clear”, “terminal” / “chat”, “next” / “previous” / “back”, “open &lt;name&gt;”, “show server”, “on server &lt;prompt&gt;”.</small></div></div>
 		</div>
 		<div class="section"><h2 class="label">App</h2></div>
 		<div class="group">
-			<div class="setting"><div class="txt">Install<small>${standalone ? 'Installed: you are using the app.' : 'Opens full screen from your home screen. Chrome → ⋮ → Add to Home screen.'}</small></div>${installPrompt && !standalone ? '<button class="btn small primary" id="install">Install</button>' : ''}</div>
+			<div class="setting"><div class="txt">Install<small>${standalone ? 'Installed: you are using the app.' : 'Open in its own window. On Mac, use Install in Chrome or Add to Dock in Safari. On a phone, choose Add to Home Screen.'}</small></div>${installPrompt && !standalone ? '<button class="btn small primary" id="install">Install</button>' : ''}</div>
 		</div>
 		<div class="actions"><button class="btn wide" id="logout">Log out of primary</button></div>`
 	delete S.html.machines
 	delete S.html.quotas
+	queriedHosts = new WeakSet()
 	renderMachines()
 	renderQuotas()
 }
 
+// Keep subscription snapshots separate from SSE state, which is replaced on
+// each update. Only opening Settings, a new connection or Refresh can run CLIs.
+const quotaSnapshots = new WeakMap()
+let queriedHosts = new WeakSet()
+
+async function loadQuotas(node, force = false) {
+	const previous = quotaSnapshots.get(node)
+	const url = node.url
+	if (previous?.url === url && previous.pending) return
+	const entry = { url, pending: true, data: previous?.url === url ? previous.data : null }
+	quotaSnapshots.set(node, entry)
+	try {
+		const data = await api(force ? 'usage?refresh=1' : 'usage', undefined, node.id)
+		if (node.url !== url || NodeManager.get(node.id) !== node || !S.authed) return
+		entry.data = data
+		if (data.agy && node.state?.harnesses?.agy) node.state.harnesses.agy.usage = data.agy
+	} catch {
+		entry.error = true
+	} finally {
+		entry.pending = false
+		if (S.authed && S.view === 'settings') renderQuotas()
+	}
+}
+
+function quotaRow(b) {
+	const label = b.window === '5h' ? '5-hour' : b.window === 'weekly' ? 'Weekly' : b.name || b.id
+	const pct = Number.isFinite(b.remainingFraction) ? Math.round(Math.min(1, Math.max(0, b.remainingFraction)) * 100) : null
+	const reset = b.resetTime ? 'Resets in ' + formatResetIn(b.resetTime) : b.resetLabel ? 'Resets ' + b.resetLabel : ''
+	const value = b.disabled ? 'Disabled' : pct == null ? 'Unavailable' : pct === 0 ? 'Exhausted' : pct + '% left'
+	const bar = b.disabled || pct == null ? '' : `<div class="bar"><i class="${pct === 0 ? 'hot' : pct < 25 ? 'warn' : 'ok'}" style="width:${pct}%"></i></div>`
+	return `<div class="quota-row">
+		<div class="quota-row-head"><span>${esc(label)}</span><span>${value}</span></div>
+		${bar}${reset && !b.disabled ? '<small>' + esc(reset) + '</small>' : ''}
+	</div>`
+}
+
 function renderQuotas() {
 	const el = $('quotas-wrap')
-	if (!el) return
-	const nodesWithUsage = NodeManager.all().filter((n) => n.state?.harnesses?.agy?.usage?.groups?.length)
-	if (!nodesWithUsage.length) return setHtml('quotas', el, '')
-	const cards = nodesWithUsage
-		.map((node) => {
-			const usage = node.state.harnesses.agy.usage
-			const groupsHtml = usage.groups
-				.map((g) => {
-					const rows = (g.buckets || [])
-						.map((b) => {
-							const winLabel = b.window === '5h' ? '5-hour' : b.window === 'weekly' ? 'Weekly' : b.name || b.id
-							const pct = b.remainingFraction != null ? Math.round(b.remainingFraction * 100) : null
-							const reset = b.resetTime ? formatResetIn(b.resetTime) : ''
-							let badge = ''
-							if (b.disabled) badge = '<span class="quota-badge disabled">Disabled</span>'
-							else if (pct === 0) badge = '<span class="quota-badge exhausted">Exhausted</span>'
-							const barPct = b.disabled || pct == null ? 0 : pct
-							const barCls = barPct <= 0 ? 'hot' : barPct < 25 ? 'warn' : 'ok'
-							const right = b.disabled ? badge : `${pct != null ? `${pct}%` : '—'}${reset ? ` · ${reset}` : ''}${badge ? ` ${badge}` : ''}`
-							return `<div class="quota-row">
-								<div class="quota-row-head"><span>${esc(winLabel)}</span><span style="color:var(--muted)">${right}</span></div>
-								<div class="bar"><i class="${barCls}" style="width:${barPct}%"></i></div>
-							</div>`
-						})
-						.join('')
-					return `<div class="setting"><div class="txt">
-						<div class="quota-group-head"><b>${esc(g.name)}</b>${NodeManager.multi() ? `<span class="node-tag">${esc(NodeManager.displayName(node))}</span>` : ''}</div>
-						${rows}
-					</div></div>`
-				})
-				.join('')
-			return `<div class="group">${groupsHtml}</div>`
-		})
-		.join('')
-	setHtml(
-		'quotas',
-		el,
-		`<div class="section"><h2 class="label">Quotas · Antigravity</h2><button type="button" class="btn small" id="quotas-refresh" style="margin-left:auto">Refresh</button></div>${cards}`,
-	)
+	if (!el || S.view !== 'settings') return
+	const nodes = NodeManager.online()
+	const cards = nodes.map((node) => {
+		if (!queriedHosts.has(node) || quotaSnapshots.get(node)?.url !== node.url) {
+			queriedHosts.add(node)
+			void loadQuotas(node)
+		}
+		const entry = quotaSnapshots.get(node)
+		const host = NodeManager.multi() ? `<span class="node-tag">${esc(NodeManager.displayName(node))}</span>` : ''
+		const providers = [['codex', 'Codex'], ['claude', 'Claude Code'], ['agy', 'Antigravity']]
+		const rows = providers.map(([key, name]) => {
+			const harness = node.state?.harnesses?.[key]
+			const usage = entry.data?.[key] || harness?.usage
+			const groups = usage?.groups?.filter((g) => g.buckets?.length) || []
+			if (!groups.length) {
+				const unavailable = key === 'agy' ? 'Check sign-in with agy usage on this machine.' : 'Usage unavailable'
+				const reason = usage?.reason || (harness?.installed === false ? 'Not installed' : entry.pending ? 'Checking…' : unavailable)
+				return `<div class="setting"><div class="txt"><div class="quota-group-head"><b>${name}</b>${host}</div><small>${esc(reason)}</small></div></div>`
+			}
+			return groups.map((g) => {
+				const title = key === 'agy' ? name + ' · ' + g.name : g.name
+				return `<div class="setting"><div class="txt">
+					<div class="quota-group-head"><b>${esc(title)}</b>${host}</div>
+					${g.buckets.map(quotaRow).join('')}
+				</div></div>`
+			}).join('')
+		}).join('')
+		return `<div class="group">${rows}${entry.error ? '<div class="setting"><div class="txt">Refresh failed. Saved limits may be outdated.</div></div>' : ''}</div>`
+	}).join('')
+	const busy = nodes.some((n) => quotaSnapshots.get(n)?.pending)
+	setHtml('quotas', el, `<div class="section"><h2 class="label">Subscription usage</h2>
+		<button type="button" class="btn small" id="quotas-refresh" style="margin-left:auto" ${busy || !nodes.length ? 'disabled' : ''}>${busy ? 'Checking…' : 'Refresh'}</button>
+	</div>${cards || '<p class="hint">Connect a machine to check usage.</p>'}`)
 }
 
 function renderMachines() {
@@ -4594,6 +4908,7 @@ function renderMachines() {
 					</div>
 					<small>${sub}${!node.primary && h ? ` · ${esc(node.url)}` : ''}</small>
 					${codexLabel ? `<small>${codexLabel}</small>` : ''}
+					${node.state?.defaultMode === 'full' ? '<small>New sessions · Claude Auto · Codex &amp; agy Full Access</small>' : ''}
 					${actions}
 				</div></div>
 				${bars}
@@ -4620,16 +4935,8 @@ $('settings-body').addEventListener('click', async (e) => {
 		}
 		if (id === 'add-machine') return openNodeSheet(null)
 		if (id === 'quotas-refresh') {
-			const agyNodes = NodeManager.online().filter((n) => n.state?.harnesses?.agy?.installed)
-			await Promise.allSettled(
-				agyNodes.map(async (n) => {
-					const res = await api('usage?refresh=1', undefined, n.id)
-					if (res?.agy && n.state?.harnesses?.agy) n.state.harnesses.agy.usage = res.agy
-				}),
-			)
-			delete S.html.quotas
+			for (const node of NodeManager.online()) void loadQuotas(node, true)
 			renderQuotas()
-			toast('Quotas refreshed')
 			return
 		}
 		if (btn.dataset.primaryLogin !== undefined) return showLogin()
@@ -4655,13 +4962,14 @@ $('settings-body').addEventListener('click', async (e) => {
 			render()
 			return renderSettings()
 		}
-		if (id === 'voiceio-configure') return openVoiceioSheet()
-		if (id === 'voiceio-quick-test') {
-			S.voiceioStatus = 'Testing…'
+		if (btn.dataset.voiceEdit) return openVoiceioSheet(btn.dataset.voiceEdit)
+		if (btn.dataset.voiceTest) {
+			const node = NodeManager.nodes.get(btn.dataset.voiceTest)
+			if (!node || node.status !== 'online') return toast('Machine unavailable.')
+			voiceChecks.set(node, 'Testing…')
 			renderSettings()
-			const res = await api('voiceio/test', {}, 'primary')
-			S.voiceioStatus = res.ok ? `Connected · ${[res.model, res.device].filter(Boolean).join(' · ') || 'ready'}` : `voiceio offline — will use Whisper fallback (${res.error || 'unreachable'})`
-			toast(S.voiceioStatus)
+			try { voiceChecks.set(node, voiceStatusLabel(await api('voiceio/test', {}, node.id))) }
+			catch (error) { voiceChecks.set(node, error.message) }
 			return renderSettings()
 		}
 		if (id === 'push-toggle') (await pushSubscription()) ? await disablePush() : await enablePush()
@@ -4669,11 +4977,11 @@ $('settings-body').addEventListener('click', async (e) => {
 			const { sent } = await api('push/test', {}, 'primary')
 			toast(sent ? `Sent to ${sent} device${sent === 1 ? '' : 's'}.` : 'No device took it. Turn notifications off and on again.')
 		}
-		if (id === 'install' && installPrompt) {
-			installPrompt.prompt()
-			installPrompt = null
-		}
+		if (id === 'install') return promptInstall()
 		if (id === 'logout') {
+			clearVoiceOnLogout()
+			mobileSpace = undefined
+			workspace.reset()
 			readingHistory.clear()
 			saveHistory()
 			try { localStorage.setItem('board-signed-out', '1') } catch {}
@@ -4708,6 +5016,13 @@ $('settings-body').addEventListener('change', async (e) => {
 // ---------- login and start
 
 function showLogin() {
+	clearVoiceOnLogout()
+	workspace.stop()
+	conversations.clear()
+	loadConversation(null)
+	paneRead = null
+	$('chat').replaceChildren()
+	delete S.html.chat
 	$('connecting').classList.add('hidden')
 	for (const sheet of document.querySelectorAll('.sheet:not(.hidden)')) closeSheet(sheet)
 	pictureDrafts.clear()

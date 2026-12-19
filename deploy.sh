@@ -12,6 +12,6 @@ shift
 REMOTE_DIR="${BOARD_REMOTE_DIR:-ai-whisperer}" # relative to the remote home folder
 
 echo "→ Syncing the board to $HOST:~/$REMOTE_DIR…"
-rsync -az --exclude .git --exclude .github --exclude .DS_Store "$BOARD_DIR/" "$HOST:$REMOTE_DIR/"
+rsync -az --exclude .git --exclude /local/ --exclude /node_modules/ --exclude '.env*' --exclude .github --exclude .DS_Store "$BOARD_DIR/" "$HOST:$REMOTE_DIR/"
 echo "→ Installing on $HOST…"
 ssh "$HOST" "bash $REMOTE_DIR/install.sh $(printf '%q ' "$@")"

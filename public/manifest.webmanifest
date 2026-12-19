@@ -1,7 +1,8 @@
 {
-	"name": "AI Whisperer",
+	"name": "Whisperer Deck",
 	"short_name": "Whisperer",
 	"description": "Control your AI agent sessions and machines from your phone.",
+	"id": "./",
 	"start_url": "./",
 	"scope": "./",
 	"display": "standalone",

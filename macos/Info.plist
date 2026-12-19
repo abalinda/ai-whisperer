@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key><string>org.ai-whisperer.WhispererDeck</string>
+    <key>CFBundleExecutable</key><string>WhispererDeck</string>
+    <key>CFBundleName</key><string>Whisperer Deck</string>
+    <key>CFBundleDisplayName</key><string>Whisperer Deck</string>
+    <key>CFBundleIconFile</key><string>Deck</string>
+    <key>CFBundleShortVersionString</key><string>1.0</string>
+    <key>CFBundleVersion</key><string>1</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>LSMinimumSystemVersion</key><string>13.0</string>
+    <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
+    <key>NSHighResolutionCapable</key><true/>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Whisperer Deck records your voice when you use the microphone or push-to-talk shortcut and sends it to the chosen machine for transcription.</string>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>Whisperer Deck connects to your local board and the machines you add.</string>
+    <key>NSAppTransportSecurity</key>
+    <dict>
+        <key>NSAllowsLocalNetworking</key><true/>
+    </dict>
+</dict>
+</plist>

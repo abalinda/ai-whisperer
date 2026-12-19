@@ -59,7 +59,8 @@ export function codexArgs(info, { mode, resume, resumeId, model, effort }) {
 	if (resumeId && !threadIdPattern.test(resumeId)) throw new Error('Invalid Codex thread.')
 	const args = resumeId ? ['resume', resumeId] : resume ? ['resume', '--last'] : []
 	args.push('--no-alt-screen')
-	if (mode && !['default', 'auto'].includes(mode)) {
+	if (mode === 'full') args.push('--dangerously-bypass-approvals-and-sandbox')
+	else if (mode && !['default', 'auto'].includes(mode)) {
 		if (!modes.some((m) => m.id === mode)) throw new Error('Invalid Codex sandbox mode.')
 		args.push('--sandbox', mode)
 	}
@@ -215,40 +216,102 @@ export function codexScreenChat(screen, hasHistory) {
 const threadIdPattern = /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i
 
 // Read only bounded headers of CLI rollouts. Never accept a client-supplied path.
-export async function codexThreads(folder, root = path.join(home, 'sessions')) {
-	const entries = await fs.readdir(root, { recursive: true, withFileTypes: true }).catch(() => [])
-	const recent = entries.filter((e) => e.isFile() && /^rollout-[\dT:-]+-[a-f\d-]{36}\.jsonl$/i.test(e.name))
-		.sort((a, b) => b.name.localeCompare(a.name)).slice(0, 300)
-	const threads = []
-	for (const entry of recent) {
-		if (threads.length >= 40) break
-		let handle
-		try {
-			handle = await fs.open(path.join(entry.parentPath, entry.name), 'r')
-			const buffer = Buffer.alloc(256 * 1024)
-			const { bytesRead } = await handle.read(buffer)
-			const lines = buffer.toString('utf8', 0, bytesRead).split('\n')
-			const meta = JSON.parse(lines.shift())
-			const p = meta.payload
-			if (meta.type !== 'session_meta' || p?.source !== 'cli' || p.parent_thread_id || p.cwd !== folder ||
-				!threadIdPattern.test(p.id) || !entry.name.endsWith('-' + p.id + '.jsonl')) continue
-			let title = ''
-			for (const line of lines) {
-				if (!line.includes('"event_msg"')) continue
-				let event
-				try { event = JSON.parse(line) } catch { continue }
-				if (event.type !== 'event_msg') continue
-				const msg = event.payload
-				if (msg?.type === 'user_message') title = String(msg.message || '')
-				if (msg?.type === 'item_completed' && msg.item?.type === 'UserMessage') title = messageText(msg.item.content)
-				if (title) break
-			}
-			threads.push({ id: p.id, title: title.split('\n')[0].slice(0, 90), at: (await handle.stat()).mtimeMs })
-		} catch {
-			// A thread may be archived or still starting during enumeration.
-		} finally {
-			await handle?.close()
+const rootDir = path.join(home, 'sessions')
+const rollout = /^rollout-[\dT:-]+-([a-f\d-]{36})\.jsonl$/i
+
+// Index only top-level conversations. Do not expose raw rollouts, model reasoning,
+// injected instructions, approval metadata or the paths of transcript files.
+async function threadFiles(root) {
+	const entries = await fs.readdir(root, {recursive:true,withFileTypes:true}).catch(()=>[])
+	return entries.filter(e=>e.isFile() && rollout.test(e.name)).map(e=>path.join(e.parentPath,e.name))
+}
+
+async function describe(file) {
+	const handle = await fs.open(file, 'r')
+	try {
+		const stat = await handle.stat()
+		const buf = Buffer.alloc(Math.min(256*1024,stat.size))
+		const {bytesRead} = await handle.read(buf)
+		const lines = buf.toString('utf8',0,bytesRead).split('\n')
+		const {type,payload:p} = JSON.parse(lines.shift())
+		if (type !== 'session_meta' || !['cli','vscode'].includes(p?.source) || p.parent_thread_id ||
+			!threadIdPattern.test(p.id) || !file.endsWith('-'+p.id+'.jsonl') || typeof p.cwd !== 'string') return null
+		let title = ''
+		for (const line of lines) {
+			if (!line.includes('event_msg')) continue
+			let event
+			try { event = JSON.parse(line) } catch { continue }
+			if (event.type !== 'event_msg') continue
+			const msg = event.payload
+			if (msg?.type === 'user_message') title = String(msg.message || '').trim()
+			if (msg?.type === 'item_completed' && msg.item?.type === 'UserMessage') title = messageText(msg.item.content)
+			if (title) break
+		}
+		return {id:p.id,source:p.source,folder:p.cwd,title:title.split('\n')[0].slice(0,120),at:stat.mtimeMs}
+	} finally { await handle.close() }
+}
+
+export async function codexThreads(folder, root = rootDir) {
+	const files = await threadFiles(root)
+	const threads = new Map()
+	for (let i=0;i<files.length;i+=8) {
+		const batch = await Promise.all(files.slice(i,i+8).map(f=>describe(f).catch(()=>null)))
+		for (const row of batch) {
+			if (!row || (folder != null && (row.source !== 'cli' || row.folder !== folder))) continue
+			if (!threads.has(row.id) || threads.get(row.id).at < row.at) threads.set(row.id,row)
 		}
 	}
-	return threads.sort((a, b) => b.at - a.at)
+	return [...threads.values()].sort((a,b)=>b.at-a.at)
+}
+
+export async function codexPreview(id, root = rootDir) {
+	if (!threadIdPattern.test(id)) throw new Error('Invalid conversation.')
+	const file = (await threadFiles(root)).find(f=>f.endsWith('-'+id+'.jsonl'))
+	if (!file || !(await describe(file)) || await fs.realpath(file) !== path.join(await fs.realpath(root),path.relative(root,file)))
+		throw new Error('Conversation unavailable.')
+	const handle = await fs.open(file,'r')
+	try {
+		const {size} = await handle.stat()
+		const buf = Buffer.alloc(Math.min(size,4*1024*1024))
+		const {bytesRead} = await handle.read(buf,0,buf.length,size-buf.length)
+		const items = []
+		let userKind
+		for (const line of buf.toString('utf8',0,bytesRead).split('\n')) {
+			let record
+			try { record = JSON.parse(line) } catch { continue }
+			const p = record.payload
+			if (record.type === 'event_msg' && p?.type === 'task_started') userKind = null
+			if (record.type === 'event_msg' && (p?.type === 'user_message' || (p?.type === 'item_completed' && p.item?.type === 'UserMessage'))) {
+				if (userKind && userKind !== p.type) continue
+				userKind = p.type
+				const text = p.type === 'user_message' ? String(p.message || '') : messageText(p.item.content)
+				if (text) items.push({kind:'user',text:text.slice(0,16000)})
+			}
+			if (record.type === 'response_item' && p?.type === 'message' && p.role === 'assistant') {
+				const text = messageText(p.content)
+				if (text) items.push({kind:'assistant',text:text.slice(0,16000)})
+			}
+		}
+		return {items:items.slice(-100), partial:size>buf.length || items.length>100}
+	} finally { await handle.close() }
+}
+
+// Cover writers outside the board as well, including a direct CLI without cmux.
+export async function codexWriters() {
+	const ids = new Set()
+	try {
+		const {stdout} = await run(process.platform === 'darwin' ? '/usr/sbin/lsof' : 'lsof',
+			['-nP','-a','-u',String(process.getuid()),'-c','codex','-Ffan'],{timeout:3000,maxBuffer:8*1024*1024})
+		let writable = false
+		for (const line of stdout.split('\n')) {
+			if (line.startsWith('f')) writable = false
+			if (line === 'au' || line === 'aw') writable = true
+			if (!writable || !line.startsWith('n')) continue
+			const match = path.basename(line.slice(1)).match(rollout)
+			if (match) ids.add(match[1])
+		}
+	} catch (error) {
+		if (error.code !== 1 || error.stdout) return null
+	}
+	return ids
 }

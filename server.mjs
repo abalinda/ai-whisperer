@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Aleksandar Balinda
 // ai-whisperer: a phone control board for the Claude Code sessions that run in tmux on this machine.
-// No npm dependencies on purpose: nothing to install, nothing to audit.
+// No npm install required. Terminal dependencies are pinned and vendored.
 import http from 'node:http'
 import https from 'node:https'
 import { execFile, spawn } from 'node:child_process'
@@ -11,9 +11,14 @@ import os from 'node:os'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import { fileURLToPath } from 'node:url'
-import { addCodexRecord, codexArgs, codexInfo, codexScreenChat, codexStatus, codexThreads, codexTranscript } from './adapters/codex.mjs'
+import { addCodexRecord, codexArgs, codexInfo, codexScreenChat, codexStatus, codexThreads, codexTranscript, codexPreview, codexWriters } from './adapters/codex.mjs'
 import { expirePictures, withPictures } from './pictures.mjs'
+import { getSubscriptionUsage } from './adapters/usage.mjs'
 import { generateVapidKeys, sendPush } from './push.mjs'
+import { openVoiceSocket } from './voice-stream.mjs'
+import { createWorkspaceStore } from './workspace-store.mjs'
+import { cmuxPanes, cmuxRequest } from './adapters/cmux.mjs'
+import { installSockets, openTerminal } from './terminal.mjs'
 import {
 	AGY_MODES,
 	addAgyRecord,
@@ -39,19 +44,10 @@ const NODE_NAME_EXPLICIT = Boolean(process.env.BOARD_NODE_NAME)
 const NODE_NAME = process.env.BOARD_NODE_NAME || os.hostname()
 const NODE_ROLE = process.env.BOARD_NODE_ROLE || 'dev'
 const PUBLIC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), 'public')
-const BUILD_ID = crypto
-	.createHash('sha1')
-	.update(
-		Buffer.concat(
-			await Promise.all([
-				fs.readFile(path.join(PUBLIC_DIR, 'index.html')),
-				fs.readFile(path.join(PUBLIC_DIR, 'app.js')),
-				fs.readFile(path.join(PUBLIC_DIR, 'app.css')),
-			]),
-		),
-	)
-	.digest('hex')
-	.slice(0, 10)
+const publicFiles = (await fs.readdir(PUBLIC_DIR)).filter(file => /\.(html|css|js|webmanifest)$/.test(file)).sort()
+const BUILD_ID = crypto.createHash('sha256')
+	.update(Buffer.concat(await Promise.all(publicFiles.map(file => fs.readFile(path.join(PUBLIC_DIR, file))))))
+	.digest('hex').slice(0, 16)
 const STATE_DIR = path.join(HOME, '.ai-whisperer', 'state')
 const PICTURE_DIR = path.join(HOME, '.ai-whisperer', 'pictures')
 const PROMPT_DIR = path.join(HOME, '.ai-whisperer', 'prompts')
@@ -59,7 +55,11 @@ const CONF_DIR = path.join(HOME, '.config', 'ai-whisperer')
 const PUSH_SUBJECT = process.env.BOARD_PUSH_SUBJECT || 'mailto:ai-whisperer@users.noreply.github.com'
 const COOKIE_DAYS = 30
 const SHELLS = new Set(['bash', 'zsh', 'sh', 'fish', 'dash', '-bash', '-zsh', 'login'])
-const MODES = new Set(['auto', 'default', 'plan', 'acceptEdits'])
+// Full access is an explicit, host-local choice, never inherited by a new install.
+const fullAccess = process.env.BOARD_FULL_ACCESS === '1' ||
+	await fs.access(path.join(CONF_DIR, 'full-access')).then(() => true, () => false)
+const defaultMode = fullAccess ? 'full' : 'auto'
+const MODES = new Set(['full', 'auto', 'default', 'plan', 'acceptEdits'])
 // When the work root is a monorepo, these subfolders count as their own projects.
 const SUBREPOS = new Set((process.env.BOARD_SUBREPOS || '').split(',').map((s) => s.trim()).filter(Boolean))
 const TRANSCRIPT_ROOT = path.join(HOME, '.claude', 'projects')
@@ -125,6 +125,13 @@ const KEYS = {
 }
 for (const digit of '123456789') KEYS[digit] = ['-l', digit]
 const STATIC = {
+	'xterm.js': ['xterm.js', 'text/javascript; charset=utf-8'],
+	'xterm.css': ['xterm.css', 'text/css; charset=utf-8'],
+	'terminal.js': ['terminal.js', 'text/javascript; charset=utf-8'],
+	'terminal.css': ['terminal.css', 'text/css; charset=utf-8'],
+	'voice-stream.js': ['voice-stream.js', 'text/javascript; charset=utf-8'],
+	'workspace.js': ['workspace.js', 'text/javascript; charset=utf-8'],
+	'workspace-sync.js': ['workspace-sync.js', 'text/javascript; charset=utf-8'],
 	'': ['index.html', 'text/html; charset=utf-8'],
 	'index.html': ['index.html', 'text/html; charset=utf-8'],
 	'app.css': ['app.css', 'text/css; charset=utf-8'],
@@ -143,9 +150,8 @@ const ROLE_PRESETS = {
 		{ label: 'Run checks', prompt: 'Run typecheck and unit tests, then report any failures.', mode: 'auto' },
 	],
 	ops: [
-		{ label: 'Log sweep', prompt: 'Scan recent service and cron logs for errors and summarize anything urgent.', mode: 'auto' },
-		{ label: 'Prod health', prompt: 'Check production health across error tracking, recent cron logs, and open alerts.', mode: 'plan' },
-		{ label: 'Cron triage', prompt: 'Inspect recent cron job runs and diagnose any failed or blocked jobs.', mode: 'plan' },
+		{ label: 'Log sweep', prompt: 'Scan recent service logs for errors and summarize anything urgent.', mode: 'auto' },
+		{ label: 'Prod health', prompt: 'Check production health across error tracking, and open alerts.', mode: 'plan' },
 	],
 	local: [
 		{ label: 'Branch status', prompt: 'Summarize recent commits, current branch status, and pending changes.', mode: 'plan' },
@@ -188,6 +194,7 @@ async function writeJson(name, value) {
 }
 
 const conf = (name) => path.join(CONF_DIR, name)
+const workspaces = createWorkspaceStore(conf('workspaces.json'), data => writeJson('workspaces.json', data))
 
 async function loadPrefs() {
 	const prefs = await readJson(conf('prefs.json'), {})
@@ -366,7 +373,7 @@ async function tmux(...args) {
 	return stdout
 }
 
-const PANE_FIELDS = ['pane_id', 'session_name', 'window_index', 'pane_current_path', 'pane_current_command', 'pane_width', 'window_activity', 'session_created', 'pane_title', 'pane_tty']
+const PANE_FIELDS = ['pane_id', 'session_name', 'window_index', 'pane_current_path', 'pane_current_command', 'pane_width', 'window_activity', 'session_created', 'pane_title', 'pane_tty', 'session_id', 'pid', 'window_id', 'synchronize-panes']
 // tmux 3.8+ on macOS replaces control/non-ASCII chars (including \t) with '_' when LANG/LC_ALL is unset (C locale).
 // Use a pure printable ASCII delimiter so parsing works across every OS, locale, and tmux version.
 const PANE_ASCII_SEP = '::BOARDSEP::'
@@ -381,8 +388,9 @@ async function listPanes() {
 			.map((line) => {
 				const parts = line.split(PANE_ASCII_SEP)
 				const [id, session, window, cwd = HOME, command = '', width = '80', activity = '0', created = '0', title = ''] = parts
-				const tty = parts.at(-1)
-				return { id, session, window, tty, cwd: cwd || HOME, command, width: Number(width) || 80, activity: Number(activity) * 1000, created: Number(created) * 1000, title }
+				const [tty, sessionId, serverPid, windowId, sync] = parts.slice(-5)
+				const terminalId = crypto.createHash('sha256').update([serverPid, sessionId, windowId, created, id].join(':')).digest('hex').slice(0, 20)
+				return { id, session, window, tty, cwd: cwd || HOME, command, width: Number(width) || 80, activity: Number(activity) * 1000, created: Number(created) * 1000, title, sessionId, serverPid, windowId, terminalId, synchronized: sync === '1' }
 			})
 			.filter((p) => p.id && p.session)
 	} catch {
@@ -573,6 +581,7 @@ async function readPrompt(paneId, harness = 'claude', agyStateData = null, agyHo
 }
 
 async function readPaneStateFiles(pane) {
+	if (pane.transport === 'cmux') return {}
 	const key = pane.id.replace('%', '')
 	const [hook, promptHook, agyStateFile, agyHookFile, agyPromptFile] = await Promise.all([
 		readHookFile(path.join(STATE_DIR, `${key}.json`), pane.created),
@@ -585,6 +594,7 @@ async function readPaneStateFiles(pane) {
 }
 
 function detectHarness(pane, files) {
+	if (pane.transport === 'cmux') return ['agy','antigravity'].includes(pane.command) ? 'agy' : pane.command
 	if (SHELLS.has(pane.command)) return 'shell'
 	const launch = launched.get(pane.id)
 	if (pane.command === 'codex' || (launch?.harness === 'codex' && /^(node|codex[-.].*)$/.test(pane.command))) return 'codex'
@@ -599,8 +609,14 @@ function replyId(t) {
 	return reply ? crypto.createHash('sha256').update(JSON.stringify([reply.at, reply.n, reply.text])).digest('hex').slice(0, 20) : null
 }
 
+async function captureAgent(pane) {
+	if (pane.transport === 'cmux') return cmuxRequest('screen', pane)
+	return tmux('capture-pane', '-p', '-J', '-t', pane.id)
+}
+
 async function sessions() {
-	const [panes, prefs, defaults, agyCatalog] = await Promise.all([listPanes(), loadPrefs(), claudeDefaults(), getAgyCatalog()])
+	const [tmuxPanes, prefs, defaults, agyCatalog, direct] = await Promise.all([listPanes(), loadPrefs(), claudeDefaults(), getAgyCatalog(), cmuxPanes()])
+	const panes = tmuxPanes.concat(direct)
 	const roots = await Promise.all(panes.map((p) => gitRootOf(p.cwd)))
 	const uniqueRoots = [...new Set(roots.filter(Boolean))]
 	const prEntries = await Promise.all(uniqueRoots.map(async (r) => [r, await prsForRoot(r)]))
@@ -616,13 +632,14 @@ async function sessions() {
 			const tx = nonShell ? await transcriptState(pane, { harness, files, agyStateData, agyHookData }).catch(() => ({ file: null, t: null })) : { file: null, t: null }
 
 			let { status, note } = harness === 'codex'
-				? codexStatus(await tmux('capture-pane', '-p', '-J', '-t', pane.id).catch(() => ''))
+				? codexStatus(await captureAgent(pane).catch(() => ''))
+				: pane.transport === 'cmux' ? {status:'running',note:'Running in cmux'}
 				: harness === 'agy'
 					? agyStatusOf(pane, files.agyStateFile, files.agyHookFile, launched.get(pane.id))
 					: statusOf(pane, files.hook)
 
 			// Detect expired Claude login instead of leaving the card stuck on "working: Thinking".
-			if (harness === 'claude' && ((status === 'working' && note === 'Thinking') || status === 'running')) {
+			if (!pane.transport && harness === 'claude' && ((status === 'working' && note === 'Thinking') || status === 'running')) {
 				try {
 					const screenTail = await tmux('capture-pane', '-p', '-J', '-t', pane.id)
 					if (CLAUDE_LOGIN_EXPIRED_RE.test(screenTail)) {
@@ -632,7 +649,7 @@ async function sessions() {
 				} catch {}
 			}
 
-			const subagents =
+			const subagents = pane.transport === 'cmux' ? [] :
 				harness === 'claude'
 					? await subagentsOf(pane, tx.file).catch(() => [])
 					: harness === 'agy'
@@ -676,8 +693,13 @@ async function sessions() {
 
 			return {
 				id: pane.id,
+				transport: pane.transport,
 				session: pane.session,
 				created: pane.created,
+				terminalId: pane.terminalId,
+				// The same pane resolves on any device regardless of peer URL,
+				// local node ID or primary. No terminal data goes into the replica.
+				workspaceKey: crypto.createHmac('sha256', SECRET).update('workspace:' + pane.terminalId).digest('hex').slice(0, 32),
 				replyId: replyId(tx.t),
 				threadId: harness === 'codex' ? tx.t?.threadId : undefined,
 				window: pane.window,
@@ -756,265 +778,8 @@ async function hasWhisper() {
 	}
 }
 
-// ---------- Crons / Jobs (scheduled jobs on this machine)
-
-const CRON_LINE_RE = /^(@(?:reboot|yearly|annually|monthly|weekly|daily|midnight|hourly)|\S+\s+\S+\s+\S+\s+\S+\s+\S+)\s+(.+)$/
-const PAUSED_PREFIX_RE = /^#\s*\[board-paused\]\s+(.+)$/
-const ENV_LINE_RE = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/
-const LOG_ERROR_RE = /ERROR|FAIL|Traceback/
-// Jobs whose command matches this pattern get a Dry run button that appends --dry-run.
-const DRY_RUN_RE = process.env.BOARD_DRY_RUN_PATTERN ? new RegExp(process.env.BOARD_DRY_RUN_PATTERN) : null
-const COMMAND_WRAPPERS = new Set(['bash', 'sh', 'zsh', 'env', 'node', 'python', 'python3', 'uv', 'run', 'flock', 'nice', 'ionice', 'timeout', 'cd', '&&', ';', 'exec'])
-
-function expandHome(p) {
-	if (!p) return null
-	return p.replace(/^~(?=\/|$)/, HOME).replace(/\$HOME\b|\$\{HOME\}/g, HOME)
-}
-
-function slugFromCommand(cmd) {
-	const tokens = cmd
-		.replace(/>>?\s*\S+/g, ' ')
-		.replace(/2>&1/g, ' ')
-		.split(/\s+/)
-		.filter(Boolean)
-	let picked = null
-	for (const raw of tokens) {
-		const tok = raw.replace(/^['"]|['"]$/g, '')
-		if (!tok || tok.startsWith('-') || /^[A-Za-z_][A-Za-z0-9_]*=/.test(tok) || COMMAND_WRAPPERS.has(tok)) continue
-		if (tok.includes('/') || /\.(sh|mjs|js|ts|py)$/.test(tok)) {
-			picked = path.basename(tok).replace(/\.[^.]+$/, '')
-			break
-		}
-		if (!picked) picked = tok
-	}
-	const base = (picked || 'job').toLowerCase().replace(/[^a-z0-9_-]/g, '-').replace(/^-+|-+$/g, '').slice(0, 24) || 'job'
-	const hash = crypto.createHash('sha1').update(cmd).digest('hex').slice(0, 4)
-	return { slug: `${base}-${hash}` }
-}
-
-function humanizeSlug(slug) {
-	return slug
-		.replace(/-[0-9a-f]{4}$/, '')
-		.replace(/[-_]+/g, ' ')
-		.replace(/\b\w/g, (c) => c.toUpperCase())
-}
-
-function extractRedirectLog(cmd) {
-	const m = cmd.match(/>>\s*(?:"([^"]+)"|'([^']+)'|(\S+))/)
-	const raw = m?.[1] || m?.[2] || m?.[3]
-	if (!raw || raw === '/dev/null') return null
-	return expandHome(raw)
-}
-
-async function findJobLog(id, cmd) {
-	const candidates = [
-		path.join(HOME, 'logs', id, 'runs.log'),
-		path.join(HOME, '.local', 'state', id, 'runs.log'),
-	]
-	const redirect = extractRedirectLog(cmd)
-	if (redirect) candidates.push(redirect)
-	for (const file of candidates) {
-		try {
-			const stat = await fs.stat(file)
-			if (stat.isFile()) return { file, stat }
-		} catch {}
-	}
-	return { file: null, stat: null }
-}
-
-async function readTailBytes(file, maxBytes) {
-	const stat = await fs.stat(file)
-	const size = Math.min(stat.size, maxBytes)
-	const start = Math.max(0, stat.size - size)
-	const handle = await fs.open(file, 'r')
-	try {
-		const buf = Buffer.alloc(size)
-		if (size > 0) await handle.read(buf, 0, size, start)
-		return { text: buf.toString('utf8'), stat }
-	} finally {
-		await handle.close()
-	}
-}
-
-async function parseCrontab() {
-	let raw = ''
-	try {
-		const { stdout } = await run('crontab', ['-l'], { timeout: 3000, maxBuffer: 1024 * 1024 })
-		raw = stdout
-	} catch {
-		return { jobs: [], lines: [], raw: '' }
-	}
-	const lines = raw.replace(/\r\n/g, '\n').split('\n')
-	if (lines.length && lines[lines.length - 1] === '') lines.pop()
-	const env = {}
-	let comment = null
-	const seenIds = new Set()
-	const entries = []
-	for (let i = 0; i < lines.length; i++) {
-		const trimmed = lines[i].trim()
-		if (!trimmed) {
-			comment = null
-			continue
-		}
-		const pausedMatch = PAUSED_PREFIX_RE.exec(trimmed)
-		if (pausedMatch) {
-			const cronMatch = CRON_LINE_RE.exec(pausedMatch[1].trim())
-			if (cronMatch) {
-				entries.push({ lineIndex: i, enabled: false, schedule: cronMatch[1], command: cronMatch[2].trim(), comment, env: { ...env } })
-				comment = null
-				continue
-			}
-		}
-		if (trimmed.startsWith('#')) {
-			const text = trimmed.replace(/^#+\s*/, '').trim()
-			if (text && !/^[-=_*#]{3,}$/.test(text)) comment = text
-			continue
-		}
-		const envMatch = ENV_LINE_RE.exec(trimmed)
-		if (envMatch && !CRON_LINE_RE.test(trimmed)) {
-			env[envMatch[1]] = envMatch[2].trim().replace(/^(['"])(.*)\1$/, '$2')
-			comment = null
-			continue
-		}
-		const cronMatch = CRON_LINE_RE.exec(trimmed)
-		if (cronMatch) {
-			entries.push({ lineIndex: i, enabled: true, schedule: cronMatch[1], command: cronMatch[2].trim(), comment, env: { ...env } })
-		}
-		comment = null
-	}
-	const jobs = await Promise.all(
-		entries.map(async (entry) => {
-			const { slug } = slugFromCommand(entry.command)
-			let id = slug
-			if (seenIds.has(id)) id = `${slug}-${crypto.createHash('sha1').update(`${entry.lineIndex}:${entry.command}`).digest('hex').slice(0, 4)}`
-			seenIds.add(id)
-			const name = entry.comment ? entry.comment.slice(0, 56) : humanizeSlug(id)
-			const { file: logFile } = await findJobLog(id, entry.command)
-			let lastRunAt = null
-			let lastLine = ''
-			let status = entry.enabled ? 'unknown' : 'paused'
-			if (logFile) {
-				try {
-					const { text, stat } = await readTailBytes(logFile, 4096)
-					lastRunAt = stat.mtimeMs
-					const nonEmpty = text
-						.split('\n')
-						.map((l) => l.trim())
-						.filter(Boolean)
-					lastLine = (nonEmpty[nonEmpty.length - 1] || '').slice(0, 200)
-					if (entry.enabled) {
-						const tail5 = nonEmpty.slice(-5).join('\n')
-						status = LOG_ERROR_RE.test(tail5) ? 'error' : 'ok'
-					}
-				} catch {}
-			}
-			return {
-				id,
-				name,
-				comment: entry.comment || null,
-				schedule: entry.schedule,
-				command: entry.command,
-				enabled: entry.enabled,
-				status,
-				logFile,
-				logPath: logFile ? homePath(logFile) : null,
-				lastRunAt,
-				lastLine,
-				hasDryRun: Boolean(DRY_RUN_RE?.test(entry.command)),
-				lineIndex: entry.lineIndex,
-				env: entry.env,
-			}
-		}),
-	)
-	return { jobs, lines, raw }
-}
-
-function publicJob(job) {
-	return {
-		id: job.id,
-		name: job.name,
-		comment: job.comment,
-		schedule: job.schedule,
-		command: job.command,
-		enabled: job.enabled,
-		status: job.status,
-		logPath: job.logPath,
-		lastRunAt: job.lastRunAt,
-		lastLine: job.lastLine,
-		hasDryRun: job.hasDryRun,
-	}
-}
-
-async function installCrontab(content) {
-	await new Promise((resolve, reject) => {
-		const child = spawn('crontab', ['-'])
-		let stderr = ''
-		child.stderr.on('data', (chunk) => (stderr += chunk))
-		child.on('error', reject)
-		child.on('close', (code) => {
-			if (code === 0) resolve()
-			else reject(new Error(stderr.trim() || `crontab exited with code ${code}`))
-		})
-		child.stdin.end(content)
-	})
-}
-
 function shellQuote(val) {
 	return `'${String(val).replace(/'/g, `'\\''`)}'`
-}
-
-function injectDryRun(cmd) {
-	if (!DRY_RUN_RE?.test(cmd) || /--dry-run\b/.test(cmd)) return cmd
-	const redir = cmd.search(/\s+(?:>>|>|2>&1)/)
-	if (redir >= 0) return `${cmd.slice(0, redir)} --dry-run${cmd.slice(redir)}`
-	return `${cmd} --dry-run`
-}
-
-async function runJob(id, dryRun) {
-	const { jobs } = await parseCrontab()
-	const job = jobs.find((j) => j.id === id)
-	if (!job) throw Object.assign(new Error('Job not found in crontab.'), { status: 404 })
-	const slug = id.toLowerCase().replace(/[^a-z0-9-]/g, '-').replace(/^-+|-+$/g, '').slice(0, 18) || 'job'
-	const name = `job-${slug}-${crypto.randomBytes(2).toString('hex')}`
-	const cmd = dryRun ? injectDryRun(job.command) : job.command
-	await fs.mkdir(PROMPT_DIR, { recursive: true, mode: 0o700 })
-	const scriptFile = path.join(PROMPT_DIR, `${name}-${Date.now()}.sh`)
-	const envExports = Object.entries(job.env || {})
-		.map(([k, v]) => `export ${k}=${shellQuote(v)}`)
-		.join('\n')
-	const script = [
-		'#!/usr/bin/env bash',
-		envExports,
-		`printf '\\n=== Job: %s (%s) ===\\n' ${shellQuote(job.name)} ${shellQuote(dryRun ? 'dry-run' : 'live')}`,
-		cmd,
-		'code=$?',
-		`printf '\\n=== Finished (exit %s) ===\\n' "$code"`,
-	]
-		.filter(Boolean)
-		.join('\n') + '\n'
-	await fs.writeFile(scriptFile, script, { mode: 0o700 })
-	await tmux('new-session', '-d', '-s', name, '-x', '100', '-y', '40', '-c', WORK_ROOT)
-	await tmux('send-keys', '-t', `=${name}:`, '-l', `bash ${shellQuote(scriptFile)}; rm -f ${shellQuote(scriptFile)}`)
-	await tmux('send-keys', '-t', `=${name}:`, 'Enter')
-	const pane = (await tmux('list-panes', '-t', `=${name}:`, '-F', '#{pane_id}')).trim().split('\n')[0]
-	return { name, pane }
-}
-
-async function toggleJob(id, enabled) {
-	const { jobs, lines, raw } = await parseCrontab()
-	const job = jobs.find((j) => j.id === id)
-	if (!job) throw Object.assign(new Error('Job not found in crontab.'), { status: 404 })
-	await fs.mkdir(CONF_DIR, { recursive: true, mode: 0o700 })
-	const backupFile = path.join(CONF_DIR, `crontab.bak-${Date.now()}`)
-	await fs.writeFile(backupFile, raw, { mode: 0o600 })
-	const target = lines[job.lineIndex]
-	if (enabled) {
-		lines[job.lineIndex] = target.replace(/^(\s*)#\s*\[board-paused\]\s+/, '$1')
-	} else if (!PAUSED_PREFIX_RE.test(target.trim())) {
-		lines[job.lineIndex] = `# [board-paused] ${target}`
-	}
-	await installCrontab(`${lines.join('\n')}\n`)
-	return { ok: true, id, enabled: Boolean(enabled) }
 }
 
 // Serialize tmux writes per pane so replies, key presses, and queued /model switches never interleave.
@@ -1314,8 +1079,19 @@ async function applyAgySwitch(paneId, { model, effort }) {
 	return { confirmed: warnings.length === 0, warning: warnings.join(' ') || null }
 }
 
-async function newSession({ harness = 'claude', name, folder, prompt, mode = 'auto', resume, resumeId, cols, model, effort }, picturePaths = []) {
+const resuming = new Set()
+async function newSession(fields, pictures) {
+	const id = fields.harness === 'codex' && fields.resumeId
+	if (!id) return launchSession(fields, pictures)
+	if (resuming.has(id)) throw new Error('That conversation is already opening.')
+	resuming.add(id)
+	try { return await launchSession(fields, pictures) }
+	finally { setTimeout(() => resuming.delete(id), 10000).unref() }
+}
+
+async function launchSession({ harness = 'claude', name, folder, prompt, mode = harness === 'claude' ? 'auto' : defaultMode, resume, resumeId, cols, model, effort }, picturePaths = []) {
 	const prefs = await loadPrefs()
+	if (mode === 'full' && !fullAccess) throw new Error('Full access is disabled on this machine.')
 	if (!['claude', 'agy', 'codex'].includes(harness)) throw new Error('Pick Claude, Gemini or Codex.')
 	name = (name || '').trim() || autoName(prompt)
 	folder = folder || prefs.lastFolder || WORK_ROOT
@@ -1324,8 +1100,13 @@ async function newSession({ harness = 'claude', name, folder, prompt, mode = 'au
 	let command
 	if (harness === 'codex') {
 		const { bin, info } = await codexInfo(true)
-		if (resumeId && (await sessions()).some((s) => s.threadId === resumeId)) throw new Error('That Codex conversation is already open.')
-		if (resumeId && !(await codexThreads(folder)).some((t) => t.id === resumeId)) throw new Error('That Codex thread is no longer available in this folder.')
+		if (resume && !resumeId) throw new Error('Select a specific Codex conversation.')
+		if (resumeId) {
+			const [choices, writers] = await Promise.all([codexThreads(folder), codexWriters()])
+			if (!writers) throw new Error('Cannot check for another writer. Check lsof on this machine.')
+			if (writers.has(resumeId)) throw new Error('That Codex conversation is already open.')
+			if (!choices.some(t => t.id === resumeId)) throw new Error('That Codex thread is no longer available in this folder.')
+		}
 		const args = codexArgs(info, { mode, model, effort, resume, resumeId })
 		for (const file of picturePaths) args.push('--image', file)
 		command = [bin, ...args].map(shellQuote).join(' ')
@@ -1348,10 +1129,15 @@ async function newSession({ harness = 'claude', name, folder, prompt, mode = 'au
 	const width = Math.min(Math.max(Number(cols) || 60, 40), 250)
 	// The prompt goes through a file, so no user text is ever parsed by the shell.
 	if (harness === 'agy') {
-		command = 'agy'
-		if (mode && mode !== 'default') command += ` --mode ${mode}`
+		const bin = await findBinary('agy')
+		if (!bin) throw new Error('Install Antigravity on this machine first.')
+		command = shellQuote(bin)
+		if (mode === 'full') command += ' --mode auto --dangerously-skip-permissions'
+		else if (mode && mode !== 'default') command += ` --mode ${mode}`
 	} else if (harness === 'claude') {
-		command = `claude --permission-mode ${mode}`
+		const bin = await findBinary('claude')
+		if (!bin) throw new Error('Install Claude Code on this machine first.')
+		command = `${shellQuote(bin)} --permission-mode ${mode === 'full' ? 'bypassPermissions' : mode}`
 	}
 	if (harness !== 'codex') {
 		if (model) command += ` --model ${model}`
@@ -1734,18 +1520,21 @@ async function readTranscriptBytes(file, format) {
 	if (stat.size > t.offset) {
 		const handle = await fs.open(file, 'r')
 		try {
-			const chunk = Buffer.alloc(stat.size - t.offset)
-			await handle.read(chunk, 0, chunk.length, t.offset)
-			t.offset = stat.size
-			// Keep a cut-off last line as bytes, so a multi-byte character split across reads stays intact.
-			const data = Buffer.concat([t.rest, chunk])
-			const end = data.lastIndexOf(10)
-			t.rest = end < 0 ? data : data.subarray(end + 1)
-			if (end >= 0) {
-				for (const line of data.subarray(0, end).toString('utf8').split('\n')) {
-					if (format === 'codex') addCodexRecord(t, line, MAX_ITEMS, file)
-					else if (isAgy) addAgyRecord(t, line, MAX_ITEMS)
-					else addRecord(t, line)
+			while (t.offset < stat.size) {
+				const chunk = Buffer.alloc(Math.min(1024*1024, stat.size - t.offset))
+				const {bytesRead} = await handle.read(chunk, 0, chunk.length, t.offset)
+				if (!bytesRead) break
+				t.offset += bytesRead
+				// Keep a cut-off last line as bytes, so a multi-byte character split across reads stays intact.
+				const data = Buffer.concat([t.rest, chunk.subarray(0,bytesRead)])
+				const end = data.lastIndexOf(10)
+				t.rest = end < 0 ? data : Buffer.from(data.subarray(end + 1))
+				if (end >= 0) {
+					for (const line of data.subarray(0, end).toString('utf8').split('\n')) {
+						if (format === 'codex') addCodexRecord(t, line, MAX_ITEMS, file)
+						else if (isAgy) addAgyRecord(t, line, MAX_ITEMS)
+						else addRecord(t, line)
+					}
 				}
 			}
 			t.version++
@@ -2031,9 +1820,13 @@ async function resolveSubagentTranscript(pane, agentId) {
 	return null
 }
 
-// ---------- voice: optional voiceio server with automatic local Whisper fallback
+// ---------- voice: per-machine VoiceIO server with automatic local Whisper fallback
 
 let whisperQueue = Promise.resolve()
+
+function handleVoiceSocket(ws) {
+	openVoiceSocket(ws, async () => voiceioConfig(await loadPrefs()))
+}
 
 async function readRaw(req, max, message = 'The recording is too long. Keep it under a minute.') {
 	const chunks = []
@@ -2108,6 +1901,11 @@ async function probeVoiceio(url, token) {
 	try {
 		const res = await voiceioRequest(`${url}/health`, { method: 'GET', headers, connectMs: 2500, totalMs: 3000 })
 		if (res.status >= 200 && res.status < 300 && res.json) {
+			// /health intentionally permits anonymous clients. An empty request
+			// verifies auth without uploading audio or creating a dictation.
+			const check = await voiceioRequest(`${url}/transcribe`, { method: 'POST', headers, body: Buffer.alloc(0), totalMs: 3000 })
+			if (check.status === 401 || check.status === 403) return { ok: false, url, error: 'VoiceIO rejected the token.' }
+			if (check.status !== 400 && check.status !== 415 && check.status !== 200) return { ok: false, url, error: 'VoiceIO transcription unavailable.' }
 			return {
 				ok: Boolean(res.json.ok ?? true),
 				model: res.json.model || null,
@@ -2130,7 +1928,7 @@ async function transcribeWithVoiceio(audio, contentType, vio) {
 		headers,
 		body: audio,
 		connectMs: 3000,
-		totalMs: 8000,
+		totalMs: 20000,
 	})
 	if (res.status < 200 || res.status >= 300 || !res.json || typeof res.json.text !== 'string') {
 		throw new Error(res.json?.error || `voiceio returned HTTP ${res.status}`)
@@ -2181,7 +1979,7 @@ async function transcribe(audio, contentType, lang) {
 		return fallback ? { text, engine: 'whisper', fallback: true } : { text, engine: 'whisper' }
 	} catch (error) {
 		if (fallback && error.status === 503) {
-			throw Object.assign(new Error('The voiceio server is unreachable and local Whisper is not installed.'), { status: 503 })
+			throw Object.assign(new Error('VoiceIO server is unreachable and local Whisper is not installed.'), { status: 503 })
 		}
 		throw error
 	}
@@ -2190,7 +1988,7 @@ async function transcribe(audio, contentType, lang) {
 // ---------- state builder & SSE realtime broadcast
 
 async function buildState(prefetchedSessions = null) {
-	const [list, machine, dirs, prefs, subs, defaults, whisperOk, cron, claudeBin, agyBin, agyCatalog, agyUsage, codex] = await Promise.all([
+	const [list, machine, dirs, prefs, subs, defaults, whisperOk, claudeBin, agyBin, agyCatalog, agyUsage, codex] = await Promise.all([
 		prefetchedSessions ? Promise.resolve(prefetchedSessions) : sessions(),
 		health(),
 		folders(),
@@ -2198,7 +1996,6 @@ async function buildState(prefetchedSessions = null) {
 		loadSubscriptions(),
 		claudeDefaults(),
 		hasWhisper(),
-		parseCrontab(),
 		findBinary('claude'),
 		findBinary('agy'),
 		getAgyCatalog(),
@@ -2238,12 +2035,14 @@ async function buildState(prefetchedSessions = null) {
 			hasWhisper: whisperOk,
 			hasPictures: true,
 			hasVoiceio: Boolean(vio?.url),
-			hasJobs: cron.jobs.length > 0,
+			hasShell: true,
+			hasCodexHistory: true,
 		},
 		harnesses,
+		defaultMode,
 		lastHarness: prefs.lastHarness || 'claude',
 		presets: ROLE_PRESETS[NODE_ROLE] || ROLE_PRESETS.dev,
-		sessions: list,
+		sessions: list.map(s => ({ ...s, folder: dirs.find(dir => (dir.startsWith(HOME) ? '~' + dir.slice(HOME.length) : dir) === s.cwd) })),
 		health: machine,
 		folders: dirs,
 		workRoot: WORK_ROOT,
@@ -2430,26 +2229,42 @@ async function readBody(req, allowPictures = false) {
 	return body
 }
 
-async function paneOf(id) {
+async function paneOf(id, allowCmux = false) {
+	if (typeof id === 'string' && id.startsWith('cmux-')) {
+		if (!allowCmux) throw new Error('Manage this terminal directly in cmux.')
+		const pane = (await cmuxPanes()).find(p => p.id === id)
+		if (!pane) throw Object.assign(new Error('This cmux session is gone or Deck Link is offline.'), {status:404})
+		return pane
+	}
 	const pane = (await listPanes()).find((p) => p.id === id)
 	if (!pane) throw Object.assign(new Error('That session is gone.'), { status: 404 })
 	return pane
 }
 
-async function serveStatic(res, name) {
+async function writablePane(id, created, terminalId, allowCmux = false) {
+	const pane = await paneOf(id, allowCmux)
+	if (pane.transport === 'cmux' && terminalId !== pane.terminalId) throw new Error('Reopen this cmux terminal before sending.')
+	if (pane.synchronized) throw new Error('Turn off synchronized panes before sending input.')
+	if ((created != null && pane.created !== created) || (terminalId && pane.terminalId !== terminalId))
+		throw Object.assign(new Error('This session changed. Reopen it before sending.'), { status: 409 })
+	return pane
+}
+
+async function serveStatic(res, name, version) {
 	const [file, type] = STATIC[name]
 	let body = await fs.readFile(path.join(PUBLIC_DIR, file))
 	if (file === 'index.html') {
 		const html = body
 			.toString('utf8')
 			.replace('<head>', `<head>\n<meta name="deck-build" content="${BUILD_ID}">`)
-			.replace('href="app.css"', `href="app.css?v=${BUILD_ID}"`)
-			.replace('src="app.js"', `src="app.js?v=${BUILD_ID}"`)
+			.replace(/(href|src)="([a-z0-9.-]+\.(?:css|js))"/g, `$1="$2?v=${BUILD_ID}"`)
 		body = Buffer.from(html, 'utf8')
 	}
 	res.writeHead(200, {
 		'content-type': type,
-		'cache-control': file === 'index.html' ? 'no-store' : type.startsWith('image/') ? 'max-age=86400' : 'no-cache',
+		'cache-control': version === BUILD_ID && /\.(js|css)$/.test(file) && file !== 'sw.js'
+			? 'public, max-age=31536000, immutable'
+			: file === 'index.html' ? 'no-store' : type.startsWith('image/') ? 'max-age=86400' : 'no-cache',
 		'x-frame-options': 'DENY',
 		'referrer-policy': 'no-referrer',
 		...(name === 'sw.js' ? { 'service-worker-allowed': './' } : {}),
@@ -2457,55 +2272,52 @@ async function serveStatic(res, name) {
 	res.end(body)
 }
 
-const BROADCAST_AFTER = new Set(['POST new', 'POST send', 'POST run-bang', 'POST key', 'POST answer', 'POST kill', 'POST rename', 'POST pin', 'POST snooze', 'POST switch', 'POST job-run', 'POST job-toggle', 'POST prefs'])
+const BROADCAST_AFTER = new Set(['POST shell', 'POST new', 'POST send', 'POST run-bang', 'POST key', 'POST answer', 'POST kill', 'POST rename', 'POST pin', 'POST snooze', 'POST switch', 'POST prefs'])
 
 const routes = {
+	'GET workspaces': () => workspaces.read(),
+	'POST workspaces': body => workspaces.save(body),
 	'GET state': async () => buildState(),
 	'GET codex-threads': async (_body, url) => {
 		const folder = url.searchParams.get('folder')
 		if (!(await folders()).includes(folder)) throw new Error('Pick a folder from the list.')
-		return { threads: await codexThreads(folder) }
+		const [threads, writers] = await Promise.all([codexThreads(folder), codexWriters()])
+		return { threads: threads.map(t => ({...t, open: writers?.has(t.id) || resuming.has(t.id)})) }
+	},
+	'GET codex-history': async (_body, url) => {
+		if (url.searchParams.has('id')) return codexPreview(url.searchParams.get('id'))
+		const [threads, dirs, writers] = await Promise.all([codexThreads(null), folders(), codexWriters()])
+		return {threads: threads.map(t => {
+			const open = Boolean(writers?.has(t.id) || resuming.has(t.id))
+			const resumable = Boolean(writers && !open && t.source === 'cli' && dirs.includes(t.folder))
+			return {...t, open, resumable, folder:resumable ? t.folder : null, project:projectOf(t.folder)}
+		})}
 	},
 	'GET usage': async (_body, url) => {
 		const force = url.searchParams.get('refresh') === '1'
-		const agy = await getAgyUsage({ stateDir: STATE_DIR, force, awaitFetch: true })
-		return { agy: agy || null }
+		const [agy, subscriptions] = await Promise.all([
+			getAgyUsage({ stateDir: STATE_DIR, force, awaitFetch: true }).catch(() => null),
+			getSubscriptionUsage({ workRoot: WORK_ROOT, force }),
+		])
+		return { agy: agy || null, ...subscriptions }
 	},
-	'GET jobs': async () => {
-		const { jobs } = await parseCrontab()
-		return { jobs: jobs.map(publicJob) }
-	},
-	'GET job-log': async (_body, url) => {
-		const id = url.searchParams.get('id') || ''
-		const limit = Math.min(Math.max(Number(url.searchParams.get('lines')) || 120, 1), 1000)
-		const { jobs } = await parseCrontab()
-		const job = jobs.find((j) => j.id === id)
-		if (!job) throw Object.assign(new Error('Job not found in crontab.'), { status: 404 })
-		if (!job.logFile) return { id, logPath: null, lines: 0, text: '', updatedAt: null }
-		try {
-			const { text, stat } = await readTailBytes(job.logFile, 65_536)
-			const all = text.split('\n')
-			if (all.length && all[all.length - 1] === '') all.pop()
-			const slice = all.slice(-limit)
-			return { id, logPath: homePath(job.logFile), lines: slice.length, text: slice.join('\n'), updatedAt: stat.mtimeMs }
-		} catch {
-			return { id, logPath: homePath(job.logFile), lines: 0, text: '', updatedAt: null }
-		}
-	},
-	'POST job-run': async ({ id, dryRun }) => runJob(String(id || ''), Boolean(dryRun)),
-	'POST job-toggle': async ({ id, enabled }) => toggleJob(String(id || ''), Boolean(enabled)),
 	'GET pane': async (_body, url) => {
 		const id = url.searchParams.get('id')
-		const pane = await paneOf(id)
+		const pane = await paneOf(id, true)
+		if (pane.transport === 'cmux') {
+			const text = (await cmuxRequest('screen', pane, 'history')).trimEnd()
+			return {id, transport:'cmux', terminalId:pane.terminalId, created:pane.created, text,
+				width: Math.min(300, Math.max(40, ...text.split('\n').slice(-400).map(line => line.length)))}
+		}
 		const [list, text, { t }] = await Promise.all([sessions(), tmux('capture-pane', '-p', '-e', '-J', '-S', '-400', '-t', id), transcriptState(pane)])
 		return { ...list.find((s) => s.id === id), text: text.replace(/\s+$/, ''), ...(await modelState(pane, t)) }
 	},
 	'GET chat': async (_body, url) => {
-		const pane = await paneOf(url.searchParams.get('id'))
+		const pane = await paneOf(url.searchParams.get('id'), true)
 		const { file, t, format } = await transcriptState(pane)
 		const model = await modelState(pane, t)
 		if (format === 'codex') {
-			const screen = await tmux('capture-pane', '-p', '-J', '-t', pane.id)
+			const screen = await captureAgent(pane)
 			const items = t?.items.slice(-200) || []
 			return { available: true, version: t?.version || 0, replyId: replyId(t), items, ...codexScreenChat(screen, items.length > 0), ...model }
 		}
@@ -2613,6 +2425,21 @@ const routes = {
 		const { t } = await transcriptState(paneInfo).catch(() => ({ t: null }))
 		return { applied: false, ...(await modelState(paneInfo, t)) }
 	},
+	'POST shell': async ({ folder, cols, from }) => {
+		// The user may have changed directories since the last state event.
+		// Inherit only a configured folder from the same live terminal.
+		const dirs = await folders()
+		if (from) {
+			const source = await paneOf(from.pane, true)
+			if (source.terminalId !== from.terminalId) throw new Error('The source terminal changed. Reopen it first.')
+			if (dirs.includes(source.cwd)) folder = source.cwd
+		}
+		if (!dirs.includes(folder)) throw new Error('Pick a folder from the list.')
+		const name = autoName('shell')
+		const width = Math.max(40, Math.min(250, Math.round(Number(cols)) || 100))
+		const pane = (await tmux('new-session', '-d', '-P', '-F', '#{pane_id}', '-s', name, '-x', String(width), '-y', '40', '-c', folder)).trim()
+		return { name, pane }
+	},
 	'POST new': async ({ pictures, handoffRole, ...fields }) => {
 		if (handoffRole === 'ops' && NODE_ROLE === 'prs') throw new Error('Operations handoffs to a sandbox are disabled.')
 		if (!pictures) return newSession(fields)
@@ -2622,11 +2449,21 @@ const routes = {
 			return newSession({ ...fields, name, prompt })
 		})
 	},
-	'POST send': async ({ pane, text, pictures }) => {
+	'POST send': async ({ pane, text, pictures, created, terminalId }) => {
 		return enqueuePane(pane, async () => {
 			if (!pictures && !String(text || '').trim()) throw new Error('Use Keys to send Enter.')
 			// Recheck the selected pane inside its queue, immediately before pasting.
-			const current = await paneOf(pane)
+			const current = await writablePane(pane, created, terminalId, true)
+			if (current.transport === 'cmux') {
+				const submit = async message => {
+					const screen = await captureAgent(current)
+					const prompt = current.command === 'codex' ? codexStatus(screen).status === 'needs-you' : parsePrompt(screen)
+					if (prompt) throw new Error('Review the active prompt with Keys first.')
+					await cmuxRequest('send', current, message.replace(/\r\n?/g, '\n'))
+					return {ok:true, prompt:message}
+				}
+				return pictures ? withPictures(PICTURE_DIR, pictures, text || '', submit) : submit(String(text))
+			}
 			const files = await readPaneStateFiles(current)
 			const harness = detectHarness(current, files)
 			const state = harness === 'codex' ? codexStatus(await tmux('capture-pane', '-p', '-J', '-t', pane)) :
@@ -2641,8 +2478,8 @@ const routes = {
 			})
 		})
 	},
-	'POST run-bang': async ({ pane, command, cancel }) => {
-		await paneOf(pane)
+	'POST run-bang': async ({ pane, command, cancel, created, terminalId }) => {
+		await writablePane(pane, created, terminalId)
 		if (cancel) {
 			if (cancel === true) {
 				pendingBang.delete(pane)
@@ -2680,14 +2517,17 @@ const routes = {
 		await enqueuePane(pane, () => sendBang(pane, cmd, isShell))
 		return { ok: true, mode: isShell ? 'shell' : 'bang', queued: false, command: cmd }
 	},
-	'POST key': async ({ pane, key }) => {
-		await paneOf(pane)
-		if (!KEYS[key]) throw new Error('Unknown key.')
-		await enqueuePane(pane, () => tmux('send-keys', '-t', pane, ...KEYS[key]))
+	'POST key': async ({ pane, key, created, terminalId }) => {
+		if (!Object.hasOwn(KEYS, key)) throw new Error('Unknown key.')
+		await enqueuePane(pane, async () => {
+			const current = await writablePane(pane, created, terminalId, true)
+			if (current.transport === 'cmux') return cmuxRequest('key', current, key)
+			return tmux('send-keys', '-t', pane, ...KEYS[key])
+		})
 	},
 	// A quick answer from the list or a notification: only if the same question is still open.
 	'POST answer': async ({ pane, key, fingerprint }) => {
-		const paneInfo = await paneOf(pane)
+		const paneInfo = await writablePane(pane)
 		await enqueuePane(pane, async () => {
 			const files = await readPaneStateFiles(paneInfo)
 			const harness = detectHarness(paneInfo, files)
@@ -2767,7 +2607,7 @@ const routes = {
 				prefs.voiceio = null
 			} else {
 				const url = validateVoiceioUrl(voiceio.url)
-				const prevToken = prefs.voiceio?.token || ''
+				const prevToken = prefs.voiceio?.url === url ? prefs.voiceio.token : ''
 				const token = voiceio.token === undefined ? prevToken : String(voiceio.token || '').trim()
 				prefs.voiceio = { url, ...(token ? { token } : {}) }
 			}
@@ -2785,7 +2625,7 @@ const routes = {
 		const rawUrl = body?.url !== undefined ? body.url : saved?.url
 		const url = validateVoiceioUrl(rawUrl)
 		if (!url) return { ok: false, error: 'No voiceio URL configured.' }
-		const token = body?.token !== undefined ? String(body.token || '').trim() : saved?.token || ''
+		const token = body?.token !== undefined ? String(body.token || '').trim() : saved?.url === url ? saved.token : ''
 		return probeVoiceio(url, token)
 	},
 	'GET push/key': async () => ({ publicKey: VAPID.publicKey }),
@@ -2806,7 +2646,7 @@ async function handle(req, res) {
 	const url = new URL(req.url, 'http://board')
 	const name = url.pathname.replace(/^.*\//, '')
 	const isApi = /\/api\//.test(url.pathname)
-	if (req.method === 'GET' && !isApi && name in STATIC) return serveStatic(res, name)
+	if (req.method === 'GET' && !isApi && name in STATIC) return serveStatic(res, name, url.searchParams.get('v'))
 	if (!isApi) return reply(req, res, 404, { error: 'Not found.' })
 	const route = url.pathname.replace(/^.*?\/api\//, '')
 
@@ -2867,12 +2707,19 @@ async function handle(req, res) {
 	const key = `${req.method} ${route}`
 	const handler = routes[key]
 	if (!handler) return reply(req, res, 404, { error: 'Not found.' })
-	const result = await handler(req.method === 'POST' ? await readBody(req, route === 'send' || route === 'new') : null, url)
+	let result = await handler(req.method === 'POST' ? await readBody(req, route === 'send' || route === 'new') : null, url)
+	// Include screen-only prompts and metadata, which can change without
+	// changing the transcript's file version.
+	if (key === 'GET chat' && result.available) {
+		const revision = crypto.createHash('sha256').update(JSON.stringify(result)).digest('hex').slice(0, 20)
+		if (url.searchParams.get('since') === revision) result = { unchanged: true }
+		else result.revision = revision
+	}
 	if (BROADCAST_AFTER.has(key)) triggerBroadcast()
 	return reply(req, res, 200, result || { ok: true })
 }
 
-http
+const boardServer = http
 	.createServer((req, res) => {
 		handle(req, res).catch((error) => {
 			if (!error.status) console.error(new Date().toISOString(), req.method, req.url, error.message)
@@ -2880,6 +2727,8 @@ http
 		})
 	})
 	.listen(PORT, '127.0.0.1', () => console.log(`ai-whisperer (${NODE_NAME}/${NODE_ROLE}) listening on 127.0.0.1:${PORT}`))
+
+installSockets(boardServer, { isAuthed, isAllowedOrigin, terminal: (ws, hello) => openTerminal(ws, hello, paneOf), voice: (ws, hello, req) => handleVoiceSocket(ws, hello, req) })
 
 watchLoop()
 

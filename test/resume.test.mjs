@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { codexArgs, codexCatalog, codexThreads } from '../adapters/codex.mjs'
+import { codexArgs, codexCatalog, codexThreads, codexPreview } from '../adapters/codex.mjs'
 
 test('Codex resume offers only matching CLI threads and passes the selected ID, even with siblings', async (t) => {
 	const root = await fs.mkdtemp(path.join(os.tmpdir(), 'board-resume-'))
@@ -26,6 +26,12 @@ test('Codex resume offers only matching CLI threads and passes the selected ID, 
 	await write(4, { source: 'desktop' })
 	await write(5, { parent_thread_id: id(1) })
 	await write(6, { id: id(7) })
+	await write(8, {source:'vscode'})
+	const all = await codexThreads(null,root)
+	assert.deepEqual(all.map(t=>t.id).sort(),[1,2,3,8].map(id))
+	assert.deepEqual((await codexPreview(id(8),root)).items,[{kind:'user',text:'Task 8'}])
+	await assert.rejects(codexPreview(id(5),root))
+	await assert.rejects(codexPreview('../secret',root))
 	const found = await codexThreads('/work/example', root)
 	assert.deepEqual(found.map(({ id, title }) => [id, title]).sort(), [[id(1), 'Task 1'], [id(2), 'Task 2']])
 	const info = { signedIn: true, catalog: codexCatalog([]) }

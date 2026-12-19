@@ -19,11 +19,10 @@ applyTheme(initialTheme)
 </script>
 <link rel="manifest" href="manifest.webmanifest" crossorigin="use-credentials">
 <link rel="icon" href="icon-192.png">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&display=swap">
 <link rel="stylesheet" href="app.css">
-<title>whisperer_</title>
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="stylesheet" href="terminal.css">
+<title>Whisperer Deck</title>
 </head>
 <body>
 
@@ -39,35 +38,56 @@ applyTheme(initialTheme)
 
 <div id="app" class="app hidden" data-view="list">
 	<nav class="rail">
-		<div class="logo">whisperer<span>_</span></div>
-		<button class="rail-new" data-action="new"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>New</button>
-		<button class="rail-item" data-nav="list"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/></svg>Sessions</button>
 		<button class="rail-item" data-inbox><svg viewBox="0 0 24 24"><path d="M3 13 6 4h12l3 9v7H3zM3 13h5l2 3h4l2-3h5"/></svg>Inbox<b class="count-badge" data-inbox-count></b></button>
-		<button class="rail-item" data-nav="jobs"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>Jobs<b class="count-badge danger-badge" data-job-errors></b></button>
+		<button class="rail-item" data-command="history"><svg viewBox="0 0 24 24"><path d="M3 4v6h6M4 9a9 9 0 1 1 0 7M12 7v5l3 2"/></svg>History</button>
+		<button id="install-shortcut" class="rail-item hidden" data-install><svg viewBox="0 0 24 24"><path d="M12 2v13m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>Install</button>
 		<button class="rail-item" data-nav="settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"/></svg>Settings</button>
 	</nav>
 
-	<section id="list" class="view">
+	<aside id="workspaces" aria-label="Workspaces">
+		<div id="sidebar-resize" role="separator" aria-orientation="vertical" aria-label="Workspace sidebar width" tabindex="0"></div>
+		<div class="sidebar-heading">
+			<strong>Workspaces</strong>
+			<button class="icon-btn" data-command="named-workspace" title="Create a named workspace" aria-label="New workspace"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
+		</div>
+		<button id="find-session" data-command="search" aria-haspopup="dialog">
+			<svg viewBox="0 0 24 24"><circle cx="10" cy="10" r="6.5"/><path d="m15 15 6 6"/></svg>Find session<kbd id="kbd-search">⌘K</kbd>
+		</button>
+		<div id="workspace-list"></div>
+	</aside>
+
+	<section id="list" class="view" aria-label="Sessions">
 		<header class="topbar">
 			<div class="logo narrow-only">whisperer<span>_</span></div>
 			<div class="live" id="live"><i></i><span>LIVE</span></div>
+			<div class="desktop-only sidebar-heading">
+				<strong>Find session</strong>
+				<button class="icon-btn" id="sidebar-filter" aria-expanded="false" aria-label="Filter and sort sessions" title="Filter and sort sessions"><svg viewBox="0 0 24 24"><path d="M3 7h4m4 0h10M3 17h10m4 0h4"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="17" r="2"/></svg></button>
+				<button class="icon-btn" data-close aria-label="Close session finder" title="Close (Esc)"><svg viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+			</div>
 			<div class="summary" role="group" aria-label="Filter sessions by activity">
 				<button data-activity="working" aria-pressed="false"><b>0</b> Working</button>
 				<button data-activity="needs-you" aria-pressed="false"><b>0</b> Needs you</button>
 			</div>
 		</header>
 		<div class="scroll">
-			<div class="node-bar hidden" id="node-bar"></div>
-			<div class="filter-row">
-				<input class="search" id="search" type="search" placeholder="Search…" aria-label="Search sessions" autocomplete="off">
-				<select id="project-filter" aria-label="Filter by project"></select>
-				<select id="group-by" aria-label="Session order">
-					<option value="stable">Pinned first</option>
-					<option value="status">By status</option>
-					<option value="project">By project</option>
-				</select>
+			<div class="sidebar-filters">
+				<div class="mobile-spaces hidden" id="mobile-spaces" role="group" aria-label="Workspaces"></div>
+				<div class="node-bar hidden" id="node-bar"></div>
+				<div class="filter-row">
+					<svg class="desktop-only search-icon" viewBox="0 0 24 24"><circle cx="10" cy="10" r="6.5"/><path d="m15 15 6 6"/></svg>
+					<input class="search" id="search" type="search" placeholder="Search…" aria-label="Search sessions" autocomplete="off">
+					<kbd class="desktop-only" id="search-hint">⌘K</kbd>
+					<select id="project-filter" aria-label="Filter by project"></select>
+					<select id="group-by" aria-label="Session order">
+						<option value="stable">Newest first</option>
+						<option value="status">By status</option>
+						<option value="project">By project</option>
+					</select>
+				</div>
 			</div>
 			<div id="groups"></div>
+			<button class="btn small narrow-only" data-command="history">History</button>
 		</div>
 		<div class="list-dock" id="list-dock">
 			<div class="quick-launch-bar" id="quick-launch"></div>
@@ -75,7 +95,7 @@ applyTheme(initialTheme)
 			<div class="picture-strip" id="ask-input-pictures" aria-live="polite"></div>
 			<form class="ask" id="ask">
 				<button type="button" class="attach" aria-label="Attach pictures" title="Attach pictures"></button>
-				<input id="ask-input" placeholder="Start a session…" autocomplete="off" enterkeyhint="go">
+				<textarea id="ask-input" rows="1" placeholder="Start a session…" autocomplete="off" enterkeyhint="go"></textarea>
 				<button type="button" class="mic primary-mic" data-mic="ask-input" aria-label="Tap or hold to speak"></button>
 				<button class="go" type="submit" aria-label="Start"><svg viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button>
 			</form>
@@ -86,7 +106,22 @@ applyTheme(initialTheme)
 	<section id="pane" class="view">
 		<header class="pane-head" id="pane-head">
 			<button class="icon-btn back" data-nav="list" aria-label="Back"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
+			<button class="icon-btn desktop-only" id="sidebar-toggle" data-command="toggle-sidebar" aria-controls="workspaces" aria-expanded="true" aria-label="Toggle sidebar" title="Toggle sidebar (⌘B)"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16M6 8h.1M6 12h.1"/></svg></button>
 			<div class="pane-info" id="pane-info"></div>
+			<div id="workspace-tabs" role="tablist" aria-label="Open sessions"></div>
+			<button class="icon-btn desktop-only" id="new-tab" data-action="new" title="Choose an agent or shell" aria-label="New session tab"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
+			<div id="terminal-tools">
+				<button class="mic" data-mic="text" aria-label="Dictate" title="Dictate (hold ⌃⌥V in the Mac app)"></button>
+				<button class="icon-btn" id="draft-toggle" data-command="draft" aria-expanded="false" aria-controls="composer" title="Compose locally or attach pictures (⌘L)" aria-label="Compose a message"><svg viewBox="0 0 24 24"><path d="M13 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8M18 3l3 3-10 10-4 1 1-4z"/></svg></button>
+				<button class="icon-btn" id="terminal-chat" data-mode="chat" title="Open Chat (⌘J)" aria-label="Open Chat"><svg viewBox="0 0 24 24"><path d="M6 4h12a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3h-9l-5 3v-4a3 3 0 0 1-1-2V7a3 3 0 0 1 3-3Z"/><path d="M8 9h8m-8 4h5"/></svg></button>
+			</div>
+			<div id="layout-tools" class="hidden">
+				<button class="icon-btn" data-command="choose-right" title="Choose a session to split right" aria-label="Split right"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/></svg></button>
+				<button class="icon-btn" data-command="choose-down" title="Choose a session to split down" aria-label="Split down"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 12h18"/></svg></button>
+				<button class="icon-btn hidden" id="unsplit" data-command="unsplit" title="Keep only focused pane" aria-label="Keep only focused pane"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/></svg></button>
+			</div>
+			<button class="icon-btn" id="terminal-menu" data-pane-menu title="Session actions" aria-label="Session actions"><svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg></button>
+			<button class="icon-btn" data-command="close" aria-label="Close to history" title="Close to history"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
 		</header>
 		<div class="live-work-bar hidden" id="live-work-bar"></div>
 		<div class="subagents-bar hidden" id="subagents-bar"></div>
@@ -94,7 +129,9 @@ applyTheme(initialTheme)
 			<div class="chat" id="chat"></div>
 			<button type="button" class="jump-bottom hidden" id="jump-bottom" aria-label="Jump to latest">↓ Latest</button>
 		</div>
-		<div class="term-wrap hidden" id="term-wrap"><pre id="term"></pre></div>
+		<div class="term-wrap hidden" id="term-wrap"><div id="terminal-grid" class="hidden">
+			<div id="split-resize" role="separator" aria-label="Resize split panes" aria-valuemin="25" aria-valuemax="75" tabindex="0"></div>
+		</div><pre id="term"></pre></div>
 		<div id="prompt-card"></div>
 		<div class="keys hidden" id="keys"></div>
 		<div class="action-strip" id="composer-bar"></div>
@@ -114,42 +151,60 @@ applyTheme(initialTheme)
 		</div>
 	</section>
 
-	<section id="jobs" class="view">
-		<header class="topbar">
-			<div class="logo narrow-only">whisperer<span>_</span></div>
-			<h1 class="label">Jobs</h1>
-			<button type="button" class="btn small" id="jobs-refresh" style="margin-left:auto">Refresh</button>
-		</header>
-		<div class="scroll" id="jobs-body"></div>
-	</section>
-
 	<section id="settings" class="view">
 		<header class="topbar"><div class="logo narrow-only">whisperer<span>_</span></div><h1 class="label">Settings</h1></header>
 		<div class="scroll" id="settings-body"></div>
 	</section>
 
 	<section id="empty" class="view empty-main">
-		<div class="logo big">whisperer<span>_</span></div>
-		<p>Pick a session, or start one.</p>
+		<h2 id="empty-workspace"></h2>
+		<p id="workspace-hint"></p>
 		<div class="kbd-hints">
-			<span><kbd id="kbd-search">⌘K</kbd> Search</span>
-			<span><kbd>N</kbd> New</span>
-			<span><kbd>[</kbd><kbd>]</kbd> Switch</span>
-			<span><kbd>Esc</kbd> Close</span>
+			<button class="btn" data-command="new">New terminal <kbd>⌘T</kbd></button>
+			<button class="btn" data-action="new">New session</button>
+			<button class="btn" data-command="search">Open existing <kbd>⌘K</kbd></button>
 		</div>
 	</section>
 
 	<nav class="tabbar">
 		<button data-nav="list"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/></svg>Sessions</button>
 		<button data-inbox><svg viewBox="0 0 24 24"><path d="M3 13 6 4h12l3 9v7H3zM3 13h5l2 3h4l2-3h5"/></svg>Inbox<b class="count-badge" data-inbox-count></b></button>
-		<button data-nav="jobs"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>Jobs<b class="count-badge danger-badge" data-job-errors></b></button>
 		<button class="tab-new" data-action="new" aria-label="New session"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
 		<button data-nav="settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"/></svg>Settings</button>
 	</nav>
 </div>
 
+<div id="sheet-sessions" class="sheet hidden" role="dialog" aria-modal="true" aria-label="Find session"></div>
+<div id="sheet-workspace" class="sheet hidden" role="dialog" aria-labelledby="workspace-title">
+	<form id="workspace-form" class="sheet-body">
+		<h2 id="workspace-title">New workspace</h2>
+		<label for="workspace-name">Workspace name</label>
+		<input id="workspace-name" placeholder="e.g. Payments" maxlength="48" autocomplete="off" required>
+		<p class="hint" id="workspace-description"></p>
+		<div class="actions">
+			<button type="button" class="btn danger" id="workspace-remove">Remove</button>
+			<button type="button" class="btn" data-close>Cancel</button>
+			<button type="submit" class="btn primary" id="workspace-submit">Create</button>
+		</div>
+	</form>
+</div>
+<div id="sheet-history" class="sheet hidden" role="dialog" aria-label="History"><div class="sheet-body">
+	<div class="sheet-head-row"><h2>History</h2><button class="btn small" data-close>Done</button></div>
+	<div id="history-browser">
+		<div class="segments wide" id="history-modes" role="group" aria-label="History source">
+			<button id="history-closed">Closed sessions</button><button id="history-codex">Codex</button>
+		</div>
+		<input type="search" id="history-search" placeholder="Search closed sessions…" aria-label="Search history">
+		<div id="history-rows"></div>
+	</div>
+	<div class="hidden" id="history-preview"></div>
+</div></div>
+<div id="sheet-split" class="sheet hidden" role="dialog" aria-label="Split terminal"><div class="sheet-body">
+	<div class="sheet-head-row"><h2 id="split-title">Split terminal</h2><button class="btn small" data-close>Cancel</button></div>
+	<div id="split-choices"></div>
+</div></div>
 <div id="sheet-inbox" class="sheet hidden" role="dialog" aria-label="Session inbox"><div class="sheet-body">
-	<div class="sheet-head-row"><h2>Inbox</h2><button class="btn small" data-close>Close</button></div>
+	<div class="sheet-head-row"><h2>Inbox</h2><button class="btn small" data-command="history">History</button><button class="btn small" data-close>Close</button></div>
 	<div id="inbox-rows"></div>
 </div></div>
 
@@ -178,6 +233,7 @@ applyTheme(initialTheme)
 		<div class="voice-bar hidden" id="new-voice-bar"></div>
 		<label for="new-folder">Folder</label>
 		<select id="new-folder"></select>
+		<button type="button" class="btn small hidden" id="new-shell">Open a shell in this folder</button>
 		<label>Model <span class="label-sub" id="new-model-default"></span></label>
 		<input type="hidden" id="new-model" value="">
 		<div class="pick-grid compact" id="new-model-grid"></div>
@@ -202,7 +258,7 @@ applyTheme(initialTheme)
 <div id="sheet-run-bang" class="sheet hidden"><div class="sheet-body">
 	<div class="sheet-head-row"><h2 class="label">Run in Claude (!)</h2><span class="sheet-badge" id="run-bang-target"></span></div>
 	<p class="hint" id="run-bang-hint" style="margin-top:8px">Runs directly in this session via Claude’s <code>!</code> bash mode so Claude sees the output.</p>
-	<pre class="log-pre" id="run-bang-preview" style="margin-top:10px;max-height:40dvh"></pre>
+	<pre class="command-preview" id="run-bang-preview" style="margin-top:10px;max-height:40dvh"></pre>
 	<div class="actions">
 		<button type="button" class="btn" data-close>Cancel</button>
 		<button type="button" class="btn" id="run-bang-copy">Copy only</button>
@@ -270,11 +326,11 @@ applyTheme(initialTheme)
 </div></div>
 
 <div id="sheet-voiceio" class="sheet hidden"><div class="sheet-body">
-	<h2 class="label">voiceio server</h2>
-	<p class="hint">Fast transcription on another machine over Tailscale. Falls back to local Whisper when that machine is offline or asleep.</p>
+	<h2 class="label">VoiceIO</h2>
+	<p class="hint">Each machine uses its own transcription service. Use its loopback address to keep audio on that machine.</p>
 	<form id="voiceio-form">
 		<label for="voiceio-url">Server URL</label>
-		<input id="voiceio-url" type="url" placeholder="https://my-mac.your-tailnet.ts.net:8788" autocapitalize="none" autocorrect="off">
+		<input id="voiceio-url" type="url" placeholder="http://127.0.0.1:8788" autocapitalize="none" autocorrect="off">
 		<label for="voiceio-token">Bearer token (optional)</label>
 		<input id="voiceio-token" type="password" placeholder="Leave blank to keep existing token" autocomplete="off">
 		<div class="voiceio-status mono hidden" id="voiceio-test-status"></div>
@@ -320,20 +376,12 @@ applyTheme(initialTheme)
 	</form>
 </div></div>
 
-<div id="sheet-log" class="sheet hidden"><div class="sheet-body sheet-wide">
-	<div class="log-head">
-		<div>
-			<h2 class="label" id="log-title">Job log</h2>
-			<div class="log-meta mono" id="log-meta"></div>
-		</div>
-		<button type="button" class="btn small" id="log-refresh">Refresh</button>
-	</div>
-	<pre class="log-pre" id="log-text">Loading…</pre>
-	<div class="actions" id="log-actions"></div>
-</div></div>
-
 <div id="toast" class="toast hidden"></div>
 
+<script src="terminal.js"></script>
+<script src="voice-stream.js"></script>
+<script src="workspace-sync.js"></script>
+<script src="workspace.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

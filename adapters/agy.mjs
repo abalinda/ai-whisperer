@@ -15,7 +15,7 @@ const HOME = os.homedir()
 
 export const AGY_BRAIN_ROOT = path.join(HOME, '.gemini', 'antigravity-cli', 'brain')
 export const AGY_SETTINGS_FILE = path.join(HOME, '.gemini', 'antigravity-cli', 'settings.json')
-export const AGY_MODES = new Set(['auto', 'default', 'accept-edits', 'plan'])
+export const AGY_MODES = new Set(['full', 'auto', 'default', 'accept-edits', 'plan'])
 export const AGY_MODE_LIST = [
 	{ id: 'auto', label: 'auto' },
 	{ id: 'default', label: 'ask each time' },
