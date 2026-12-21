@@ -1,10 +1,15 @@
 import AppKit
+import CmuxFoundation
 import CmuxTerminal
 import SwiftUI
 
 struct WhispererWindowSidebar: View {
     @ObservedObject var manager: TabManager
+    @Binding var selectedTabIds: Set<UUID>
+    @Binding var lastSidebarSelectionIndex: Int?
     let onClose: () -> Void
+    @State private var dropIndicator: SidebarDropIndicator?
+    @State private var droppedWorkspaceID: UUID?
     @State private var refreshedTabs: [WhispererTab] = []
 
     var body: some View {
@@ -15,11 +20,43 @@ struct WhispererWindowSidebar: View {
                 refresh()
             },
             onClose: onClose,
+            droppedWorkspaceID: droppedWorkspaceID,
             onRefresh: { machines in
                 manager.resolveLaunchedShells(machines)
                 refresh()
             }
         )
+        .overlay {
+            SidebarBonsplitTabNewWorkspaceDropOverlay(
+                tabManager: manager,
+                selectedTabIds: $selectedTabIds,
+                lastSidebarSelectionIndex: $lastSidebarSelectionIndex,
+                dropIndicator: $dropIndicator,
+                onMove: { destination in
+                    droppedWorkspaceID = destination
+                    refresh()
+                }
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .overlay {
+            if dropIndicator != nil {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 10)
+                        .fill(Color.accentColor.opacity(0.08))
+                    RoundedRectangle(cornerRadius: 10)
+                        .strokeBorder(Color.accentColor, lineWidth: 2)
+                    Label(String(localized: "terminalContextMenu.moveTabToNewWorkspace", defaultValue: "Move Tab to New Workspace"),
+                          systemImage: "folder.badge.plus")
+                        .font(.headline)
+                        .padding(10)
+                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+                        .padding(8)
+                }
+                .padding(4)
+                .allowsHitTesting(false)
+            }
+        }
         .onAppear {
             WhispererBridge.shared.startIfNeeded()
             refresh()

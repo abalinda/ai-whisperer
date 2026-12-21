@@ -11976,9 +11976,14 @@ struct VerticalTabsSidebar: View, Equatable {
         let _ = SidebarProfilingSignposts.end(signpost)
         ZStack(alignment: .bottomLeading) {
             if showsWhisperer {
-                WhispererWindowSidebar(manager: tabManager, onClose: { showsWhisperer = false })
-                    .padding(.top, SidebarWorkspaceScrollInsets.workspaceList.top)
-                    .padding(.bottom, 40)
+                WhispererWindowSidebar(
+                    manager: tabManager,
+                    selectedTabIds: $selectedTabIds,
+                    lastSidebarSelectionIndex: $lastSidebarSelectionIndex,
+                    onClose: { showsWhisperer = false }
+                )
+                .padding(.top, SidebarWorkspaceScrollInsets.workspaceList.top)
+                .padding(.bottom, 40)
             } else {
                 VStack(spacing: 0) {
                     if WhispererBridge.isEnabled {

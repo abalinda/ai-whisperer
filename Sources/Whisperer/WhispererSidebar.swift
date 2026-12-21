@@ -4,6 +4,7 @@ struct WhispererSidebar: View {
     let tabs: [WhispererTab]
     let onAction: (WhispererAction) -> Void
     let onClose: () -> Void
+    var droppedWorkspaceID: UUID? = nil
     var onRefresh: ([WhispererSnapshot.Machine]) -> Void = { _ in }
     var previewMachines: [WhispererSnapshot.Machine]? = nil
     @State private var liveMachines: [WhispererSnapshot.Machine] = []
@@ -21,6 +22,11 @@ struct WhispererSidebar: View {
                       detachedOrder: detachedOrder.split(separator: "\n").map(String.init))
     }
     private var selected: WhispererTab? { tabs.first(where: \.selected) }
+
+    // Detaching a focused tab changes its workspace but keeps its panel ID.
+    private var selectionPath: [UUID]? {
+        filtering ? nil : selected.map { [$0.workspaceID, $0.panelID] }
+    }
 
     var body: some View {
         let source = tree
@@ -81,8 +87,8 @@ struct WhispererSidebar: View {
                     }
                     .padding(.horizontal, 7)
                 }
-                .onChange(of: filtering ? nil : selected?.panelID, initial: true) { _, panel in
-                    guard let panel, !filtering, previewMachines == nil else { return }
+                .onChange(of: selectionPath, initial: true) { _, _ in
+                    guard let panel = selected?.panelID, !filtering, previewMachines == nil else { return }
                     for machine in source.machines {
                         if let group = machine.groups.first(where: \.selected) {
                             setExpanded(machine.id, machine: true, value: true)
@@ -95,6 +101,11 @@ struct WhispererSidebar: View {
         }
         .padding(.top, 7)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .onChange(of: droppedWorkspaceID) { _, destination in
+            guard destination != nil else { return }
+            query = ""
+            needsInputOnly = false
+        }
         .onChange(of: query) { searchCollapsed.removeAll() }
         .onChange(of: needsInputOnly) { searchCollapsed.removeAll() }
         .task {

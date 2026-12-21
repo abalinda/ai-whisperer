@@ -9,6 +9,7 @@ Expand a machine to see workspaces, then expand a workspace to see tabs. Open cm
 - Click a tab to focus it. Select a detached session to attach it. Other sessions in that project open as tabs in the same workspace.
 - Use **+** beside a machine to create a workspace. The cloud icon and titlebar menu offer the same destinations. Remote workspaces start a shell in a new tmux session. New Mac workspaces use a local shell.
 - Use **+** beside an open workspace for another terminal. Right-click for rename and close actions. Closing a tab leaves its tmux session running unless the shell exits or the tmux configuration ends it.
+- Drag a tab from the terminal tab strip onto the sidebar to move it into a new workspace on the same machine. As in cmux, the source workspace must have another panel.
 - Drag a tab onto a sibling in the tree to reorder the tab strip, or use **Move Up** and **Move Down** in the row menu. In the tab strip, drag normally or right-click and choose **Move Tab** to reorder left or right. Tabs stay within their pane. Detached sessions have a separate saved order within a project. Drag open workspace headers within one machine to reorder them.
 - Search by machine, workspace, tab, project or agent. **Needs input** appears when a decision is pending. Clearing the filters restores your expanded groups.
 - The sidebar icon beside **whisperer_** switches to the original workspace list. Click **whisperer_** to return.

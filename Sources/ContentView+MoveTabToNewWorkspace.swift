@@ -36,6 +36,7 @@ struct SidebarBonsplitTabNewWorkspaceDropOverlay: NSViewRepresentable {
     @Binding var selectedTabIds: Set<UUID>
     @Binding var lastSidebarSelectionIndex: Int?
     @Binding var dropIndicator: SidebarDropIndicator?
+    var onMove: ((UUID) -> Void)? = nil
 
     func makeNSView(context: Context) -> SidebarBonsplitTabNewWorkspaceDropView {
         return SidebarBonsplitTabNewWorkspaceDropView()
@@ -62,6 +63,7 @@ struct SidebarBonsplitTabNewWorkspaceDropOverlay: NSViewRepresentable {
 
             selectedTabIds = [result.destinationWorkspaceId]
             syncSidebarSelection(preferredSelectedTabId: result.destinationWorkspaceId)
+            onMove?(result.destinationWorkspaceId)
             return true
         }
     }
