@@ -27,6 +27,18 @@ struct TerminalCheck {
                          "https://example.org/\nhttps://other.test", "file:///tmp/foo\nbar"] {
             precondition(WhispererTerminal.copiedText(ordinary, columns: ordinary.prefix { $0 != "\n" }.count) == ordinary)
         }
+        let exact = "https://example.org/"
+        for status in ["READY", "OK", "$"] {
+            let lines = [exact, status]
+            let selected = lines.joined(separator: "\n")
+            precondition(WhispererTerminal.copiedText(selected, columns: exact.count) == selected)
+            precondition(WhispererTerminal.link(row: 1, column: 0, columns: exact.count,
+                                               rows: 2, read: { lines[$0] }) == nil)
+        }
+        precondition(WhispererTerminal.link(row: 0, column: 5, columns: 80, rows: 1,
+                                            read: { _ in "https://example.org/login ✓" }) == exact + "login")
+        let prefixed = "https://example.org/?q=x\n&sort=asc"
+        precondition(WhispererTerminal.copiedText(prefixed, columns: 28) == prefixed.replacingOccurrences(of: "\n", with: ""))
         let line = "See https://example.org/help for help"
         func hit(_ x: Int) -> String? {
             WhispererTerminal.link(row: 0, column: x, columns: 80, rows: 1, read: { _ in line })

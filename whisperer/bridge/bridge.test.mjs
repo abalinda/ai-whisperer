@@ -101,3 +101,26 @@ test('local and remote probe produce the same scoped snapshot with no pane conte
 	const { stdout } = await run('/bin/sh', ['-c', remote.args.at(-1)], { env })
 	assert.deepEqual(sanitize('mac', JSON.parse(stdout)), machine.sessions)
 })
+
+test('truncating a project or session never leaves a split surrogate', () => {
+	const long = 'p'.repeat(95) + '😀suffix'
+	const [row] = sanitize('mac', [{ ...sample, project: long, session: long }])
+	for (const field of [row.project, row.session]) {
+		assert.equal(field, 'p'.repeat(95) + '😀')
+		assert.equal(field.isWellFormed(), true)
+	}
+})
+
+test('foreground Claude wins over idle Antigravity state from the same pane', async (t) => {
+	const home = fs.mkdtempSync(path.join(os.tmpdir(), 'whisperer-state-'))
+	t.after(() => fs.rmSync(home, { recursive: true, force: true }))
+	const state = path.join(home, '.claude-board', 'state')
+	fs.mkdirSync(state, { recursive: true })
+	fs.writeFileSync(path.join(state, '3.agy.json'), '{"agent_state":"idle"}')
+	fs.writeFileSync(path.join(state, '3.json'), '{"hook_event_name":"Notification"}')
+	const panes = ['claude', '2.1.349'].map(cmd =>
+		['%3', 123, 1700000000, cmd, '/work/demo', 'dev'].join('::WHISPERER::'))
+	fs.writeFileSync(path.join(home, 'tmux'), '#!/bin/sh\necho "' + panes.join('\n') + '"\n', { mode: 0o700 })
+	const { stdout } = await run(process.execPath, [machines()[0].args[0]], { env: { HOME: home, PATH: home } })
+	assert.deepEqual(JSON.parse(stdout).map(r => [r.harness, r.status]), panes.map(() => ['claude', 'needs-you']))
+})

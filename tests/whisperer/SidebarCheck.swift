@@ -69,6 +69,17 @@ struct SidebarCheck {
         precondition(remotes.machines[1].groups.count == 1 && remotes.machines[1].groups[0].rows.count == 1)
         precondition(remotes.machines[1].groups[0].rows[0].session?.node == "other")
         precondition(remotes.machines[0].groups[0].rows.count == 1)
+        let labels = WhispererTree.distinctLabels(["mono", "mono", "mono · 2"])
+        precondition(Set(labels).count == labels.count)
+        var moved = attached
+        moved.localTTY = "ttys088"
+        var switched = second
+        switched.clients = ["ttys088"]
+        let current = WhispererSnapshot.Machine(node: "mac", label: "Mac", online: true,
+                                               updatedAt: 1, sessions: [first, switched])
+        let switchedTree = WhispererTree(snapshot: [current], tabs: [moved])
+        precondition(switchedTree.machines[0].groups[0].rows[0].session == switched)
+        precondition(switchedTree.machines[0].groups[0].id == switched.groupKey)
         let partial = snapshot.availableMachines(at: 122_000)
         precondition(partial[0].online && !partial[1].online && partial[1].sessions.isEmpty)
         precondition(snapshot.availableMachines(at: 130_001).allSatisfy { !$0.online && $0.sessions.isEmpty })
