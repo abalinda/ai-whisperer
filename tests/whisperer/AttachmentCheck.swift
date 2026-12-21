@@ -22,6 +22,13 @@ struct AttachmentCheck {
         precondition(command("unknown") == nil)
         precondition(command("hetzner")?.contains("test-box") == true)
         precondition(command("boat")?.contains("bx_demo") == true)
+        precondition(WhispererAttach.shell(node: "boat", name: "shell-aaaaaaaa;id", configURL: config) == nil)
+        precondition(WhispererAttach.shell(node: "unknown", name: "shell-aaaaaaaa", configURL: config) == nil)
+        for (node, target) in [("boat", "bx_demo"), ("hetzner", "test-box")] {
+            let cmd = WhispererAttach.shell(node: node, name: "shell-aaaaaaaa", configURL: config)!
+            precondition(cmd.contains(target) && cmd.contains("tmux new-session -s shell-aaaaaaaa"))
+            precondition(!cmd.contains(node == "boat" ? "test-box" : "bx_demo"))
+        }
         for node in ["mac", "boat", "hetzner"] {
             let task = Process()
             task.executableURL = URL(fileURLWithPath: "/bin/sh")

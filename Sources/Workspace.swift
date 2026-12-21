@@ -1609,7 +1609,11 @@ extension Workspace {
             if restoresDeviceProjection {
                 return restoreDeviceDisplayPanel(snapshot, in: paneId)
             }
-            let localTmuxStartCommand = sessionRestorePolicy
+            let whisperer = remoteConfiguration == nil && snapshot.terminal?.agent == nil &&
+                snapshot.terminal?.hibernation == nil && snapshot.terminal?.claudeBackgroundViewer == nil &&
+                (snapshot.terminal?.resumeBinding == nil || snapshot.terminal?.resumeBinding?.kind == "tmux")
+                ? WhispererBridge.restore(snapshot.stableSurfaceId) : nil
+            let localTmuxStartCommand = whisperer?.command ?? sessionRestorePolicy
                 .localTmuxStartCommand(snapshot.terminal?.tmuxStartCommand)
             let snapshotRestorableAgent = localTmuxStartCommand == nil ? snapshot.terminal?.agent : nil
             let persistedResumeBinding = localTmuxStartCommand == nil ? snapshot.terminal?.resumeBinding : nil
@@ -2085,6 +2089,10 @@ extension Workspace {
                     }
                 }
                 return nil
+            }
+            if let whisperer, restoredTmuxStartupScript != nil {
+                terminalPanel.whispererLink = whisperer.link
+                if whisperer.link.node != "mac" { trackRemoteTerminalSurface(terminalPanel.id) }
             }
             if deferredAgentResumeAdmission { terminalPanel.restoreRecovery.state = .checking }
             terminalPanel.adoptOwnedSessionScrollbackReplayArtifact(replayFileURL)
@@ -12234,6 +12242,10 @@ final class Workspace: Identifiable, ObservableObject, FilePreviewTabMetadataHos
     /// Create a new terminal surface in the currently focused pane
     @discardableResult
     func newTerminalSurfaceInFocusedPane(focus: Bool? = nil, initialInput: String? = nil) -> TerminalPanel? {
+        if WhispererBridge.isEnabled, initialInput == nil, focus != false,
+           let node = focusedTerminalPanel?.whispererLink?.node, node != "mac" {
+            return owningTabManager?.newWhispererShell(node: node, in: self)
+        }
         guard let focusedPaneId = bonsplitController.focusedPaneId else { return nil }
         // In canvas mode, Cmd+T means "new tab in the focused canvas pane":
         // remember the anchor panel so the new one joins its pane instead of

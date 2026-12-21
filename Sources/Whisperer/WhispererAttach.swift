@@ -15,15 +15,26 @@ enum WhispererAttach {
         [ "$live" = '\(expected)' ] || { echo 'tmux: stale pane \(row.id)' >&2; exit 1; }
         exec tmux attach-session -t \(row.id)
         """
+        return route(node: row.node, check: check, configURL: configURL)
+    }
+
+    static func shell(node: String, name: String, configURL: URL = WhispererSnapshot.fileURL
+        .deletingLastPathComponent().appendingPathComponent("machines.json")) -> String? {
+        guard node == "boat" || node == "hetzner",
+              name.range(of: #"\Ashell-[0-9a-f]{8}\z"#, options: .regularExpression) != nil else { return nil }
+        return route(node: node, check: "unset TMUX TMUX_PANE\nexec tmux new-session -s \(name)", configURL: configURL)
+    }
+
+    private static func route(node: String, check: String, configURL: URL) -> String? {
         let path = #"export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH""#
-        guard row.node != "mac" else { return "/bin/sh -c " + quoted(path + "\n" + check) }
+        guard node != "mac" else { return "/bin/sh -c " + quoted(path + "\n" + check) }
 
         guard let data = try? Data(contentsOf: configURL),
               let config = try? JSONDecoder().decode([String: String].self, from: data),
-              let target = config[row.node] else { return nil }
+              let target = config[node] else { return nil }
         let remote = quoted("/bin/sh -c " + quoted(check))
         let client: String
-        switch row.node {
+        switch node {
         case "boat" where target.range(of: #"\Abx_[A-Za-z0-9_-]{1,64}\z"#, options: .regularExpression) != nil:
             client = "boat ssh --no-update -t \(target) --"
         case "hetzner" where target.range(of: #"\A[A-Za-z0-9][A-Za-z0-9._-]{0,126}\z"#, options: .regularExpression) != nil:

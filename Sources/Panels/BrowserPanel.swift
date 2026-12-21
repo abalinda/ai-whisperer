@@ -582,6 +582,7 @@ enum BrowserAvailabilitySettings {
     static let defaultDisabled = false
 
     static func isDisabled(defaults: UserDefaults = .standard) -> Bool {
+        if WhispererBridge.isEnabled { return true }
         // An MDM configuration profile (DisableEmbeddedBrowser) wins over
         // every user-level source and cannot be overridden from the app.
         if isManagedByPolicy {

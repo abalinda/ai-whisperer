@@ -1,30 +1,36 @@
 import SwiftUI
 
 struct WhispererSidebar: View {
-    let onOpen: (WhispererSession) -> Void
+    let tabs: [WhispererTab]
+    let onAction: (WhispererAction) -> Void
     let onClose: () -> Void
-
+    var onRefresh: ([WhispererSnapshot.Machine]) -> Void = { _ in }
     var previewMachines: [WhispererSnapshot.Machine]? = nil
-    private var machines: [WhispererSnapshot.Machine] { previewMachines ?? liveMachines }
     @State private var liveMachines: [WhispererSnapshot.Machine] = []
-    @State private var loaded = false
     @State private var query = ""
     @State private var needsInputOnly = false
+    @AppStorage("whisperer.closedMachines") private var closedMachines = ""
+    @AppStorage("whisperer.openWorkspaces") private var openWorkspaces = ""
+    @State private var searchCollapsed = Set<String>()
 
-    private var attentionCount: Int {
-        machines.reduce(0) { $0 + $1.sessions.filter(\.needsInput).count }
-    }
+    private var filtering: Bool { needsInputOnly || !query.trimmingCharacters(in: .whitespaces).isEmpty }
+    private var tree: WhispererTree { WhispererTree(snapshot: previewMachines ?? liveMachines, tabs: tabs) }
+    private var selected: WhispererTab? { tabs.first(where: \.selected) }
 
     var body: some View {
+        let source = tree
+        let machines = source.filtered(query, needsInputOnly: needsInputOnly)
+        let count = source.machines.reduce(0) { $0 + $1.attention }
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text(verbatim: "whisperer_").font(.system(.headline, design: .monospaced))
                 Spacer()
                 Button(action: onClose) {
-                    Image(systemName: "xmark").frame(width: 24, height: 24)
+                    Image(systemName: "sidebar.left").frame(width: 22, height: 22)
                 }
-                .buttonStyle(.borderless)
-                .accessibilityLabel(String(localized: "common.close", defaultValue: "Close"))
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .help(String(localized: "cloudTree.group.workspaces", defaultValue: "Workspaces"))
             }
             .padding(.horizontal, 12)
             HStack(spacing: 6) {
@@ -41,149 +47,245 @@ struct WhispererSidebar: View {
             .padding(7)
             .background(.quaternary, in: RoundedRectangle(cornerRadius: 7))
             .padding(.horizontal, 10)
-            Picker(String(localized: "mobile.agentFeed.filter", defaultValue: "Filter"), selection: $needsInputOnly) {
-                Text(String(localized: "feed.filter.all", defaultValue: "All")).tag(false)
-                Text(verbatim: "\(String(localized: "feed.status.needsInput", defaultValue: "Needs input")) · \(attentionCount)")
-                    .tag(true)
+            if count > 0 || needsInputOnly {
+                Button { needsInputOnly.toggle() } label: {
+                    HStack {
+                        Image(systemName: needsInputOnly ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
+                            .foregroundStyle(.orange)
+                        Text(String(localized: "feed.status.needsInput", defaultValue: "Needs input"))
+                        Spacer()
+                        Text(verbatim: String(count)).monospacedDigit()
+                    }
+                    .padding(.horizontal, 9).padding(.vertical, 5)
+                    .background(Color.orange.opacity(needsInputOnly ? 0.20 : 0.08), in: RoundedRectangle(cornerRadius: 6))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .padding(.horizontal, 9)
             }
-            .labelsHidden()
-            .pickerStyle(.segmented)
-            .frame(maxWidth: .infinity)
-            .padding(.horizontal, 10)
-            Divider()
-            sessionList
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 2) {
+                        ForEach(machines) { machine in
+                            machineSection(machine)
+                        }
+                        if machines.isEmpty {
+                            Text(String(localized: "sessionIndex.search.noResults", defaultValue: "No matching sessions"))
+                                .foregroundStyle(.secondary).padding(10)
+                        }
+                    }
+                    .padding(.horizontal, 7)
+                }
+                .onChange(of: selected?.panelID, initial: true) { _, panel in
+                    guard let panel, !filtering, previewMachines == nil else { return }
+                    for machine in source.machines {
+                        if let group = machine.groups.first(where: \.selected) {
+                            setExpanded(machine.id, machine: true, value: true)
+                            setExpanded(group.id, machine: false, value: true)
+                            proxy.scrollTo(panel.uuidString)
+                        }
+                    }
+                }
+            }
         }
-        .padding(.top, 10)
+        .padding(.top, 7)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .onChange(of: query) { searchCollapsed.removeAll() }
+        .onChange(of: needsInputOnly) { searchCollapsed.removeAll() }
         .task {
             guard previewMachines == nil else { return }
             while !Task.isCancelled {
                 let fresh = await Task.detached(priority: .utility) {
-                    let snapshot = WhispererSnapshot.read()
-                    return snapshot?.availableMachines(at: Int64(Date().timeIntervalSince1970 * 1_000)) ?? []
+                    WhispererSnapshot.read()?.availableMachines(at: Int64(Date().timeIntervalSince1970 * 1000)) ?? []
                 }.value
                 guard !Task.isCancelled else { return }
-                if fresh != liveMachines { liveMachines = fresh }
-                loaded = true
+                if fresh != liveMachines {
+                    liveMachines = fresh
+                    onRefresh(fresh)
+                }
                 try? await Task.sleep(for: .seconds(2))
             }
         }
     }
 
-    private var sessionList: some View {
-        let groups = machines.map { machine in
-            (machine: machine, rows: machine.filtered(query, needsInputOnly: needsInputOnly))
+    private func expanded(_ id: String, machine: Bool) -> Bool {
+        if filtering { return !searchCollapsed.contains(id) }
+        if machine { return previewMachines != nil || !closedMachines.split(separator: "\n").contains(Substring(id)) }
+        return previewMachines != nil || openWorkspaces.split(separator: "\n").contains(Substring(id))
+    }
+
+    private func setExpanded(_ id: String, machine: Bool, value: Bool) {
+        if filtering {
+            if value { searchCollapsed.remove(id) } else { searchCollapsed.insert(id) }
+            return
         }
-        let filtering = needsInputOnly || !query.isEmpty
-        return ScrollView {
-            LazyVStack(alignment: .leading, spacing: 4) {
-                ForEach(groups, id: \.machine.node) { group in
-                    if !filtering || !group.rows.isEmpty {
-                        HStack(spacing: 6) {
-                            Circle().fill(group.machine.online ? Color.green : Color.secondary)
-                                .frame(width: 6, height: 6)
-                            Text(verbatim: group.machine.label).lineLimit(1)
-                            Spacer()
-                            if group.machine.online {
-                                Text(verbatim: String(group.rows.count)).monospacedDigit()
-                            } else {
-                                Text(String(localized: "settings.computers.offline", defaultValue: "Offline"))
-                            }
-                        }
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        ForEach(group.rows, id: \.stableID) { row in
-                            WhispererSessionRow(session: row, onOpen: onOpen)
+        var keys = Set((machine ? closedMachines : openWorkspaces).split(separator: "\n").map(String.init))
+        if value != machine { keys.insert(id) } else { keys.remove(id) }
+        let updated = keys.sorted().joined(separator: "\n")
+        if machine { closedMachines = updated } else { openWorkspaces = updated }
+    }
+
+    private func chevron(_ isOpen: Bool) -> some View {
+        Image(systemName: "chevron.right")
+            .font(.system(size: 9, weight: .semibold))
+            .rotationEffect(.degrees(isOpen ? 90 : 0))
+            .foregroundStyle(.secondary)
+            .frame(width: 10)
+    }
+
+    private func machineSection(_ machine: WhispererTree.Machine) -> some View {
+        let open = expanded(machine.id, machine: true)
+        let local = machine.id == "mac"
+        return VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 3) {
+                Button { setExpanded(machine.id, machine: true, value: !open) } label: {
+                    HStack(spacing: 7) {
+                        chevron(open)
+                        Image(systemName: local ? "laptopcomputer" : "server.rack")
+                            .frame(width: 16)
+                        Text(verbatim: machine.label).fontWeight(.semibold).lineLimit(1)
+                        Circle().fill(machine.online || local ? Color.green : .secondary).frame(width: 6, height: 6)
+                        Spacer(minLength: 0)
+                        if !machine.online && !local {
+                            Text(String(localized: "settings.computers.offline", defaultValue: "Offline"))
+                                .font(.caption).foregroundStyle(.secondary)
+                        } else {
+                            Text(verbatim: String(machine.groups.count)).font(.caption).foregroundStyle(.secondary)
                         }
                     }
+                    .frame(height: 30)
+                    .contentShape(Rectangle())
                 }
-                if groups.allSatisfy({ $0.rows.isEmpty }) {
-                    emptyState.padding(.horizontal, 8).padding(.vertical, 12)
+                .accessibilityIdentifier("whisperer.machine." + machine.id)
+                Button { onAction(.newWorkspace(machine.id)) } label: {
+                    Image(systemName: "plus").frame(width: 23, height: 26).contentShape(Rectangle())
+                }
+                .help(String(localized: "command.newWorkspace.title", defaultValue: "New Workspace") + " · " + machine.label)
+                .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            .padding(.leading, 5)
+            .padding(.trailing, 2)
+            if open {
+                ForEach(machine.groups) { group in
+                    workspace(group)
+                }
+                if machine.groups.isEmpty && machine.online {
+                    Text(String(localized: "cli.vault.sessions.empty", defaultValue: "No sessions."))
+                        .font(.callout).foregroundStyle(.secondary).padding(.leading, 24)
                 }
             }
-            .padding(.horizontal, 6)
+            Divider().padding(.vertical, 5)
         }
     }
 
-    @ViewBuilder private var emptyState: some View {
-        if !loaded && previewMachines == nil {
-            ProgressView().controlSize(.small)
-        } else if !machines.contains(where: \.online) {
-            Label(String(localized: "remote.status.disconnected", defaultValue: "Disconnected"),
-                  systemImage: "bolt.horizontal.circle")
-                .foregroundStyle(.secondary)
-        } else if !query.isEmpty || needsInputOnly {
-            Text(String(localized: "sessionIndex.search.noResults", defaultValue: "No matching sessions"))
-                .foregroundStyle(.secondary)
-        } else {
-            Text(String(localized: "cli.vault.sessions.empty", defaultValue: "No sessions."))
-                .foregroundStyle(.secondary)
+    private func workspace(_ group: WhispererTree.Group) -> some View {
+        let open = expanded(group.id, machine: false)
+        return VStack(alignment: .leading, spacing: 1) {
+            HStack(spacing: 0) {
+                Button { setExpanded(group.id, machine: false, value: !open) } label: {
+                    HStack(spacing: 6) {
+                        chevron(open)
+                        Image(systemName: open ? "folder.fill" : "folder")
+                            .foregroundStyle(group.selected ? Color.accentColor : .secondary)
+                        Text(verbatim: group.title).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
+                        Spacer(minLength: 2)
+                        if group.attention > 0 {
+                            Circle().fill(.orange).frame(width: 6, height: 6)
+                        }
+                        Text(verbatim: String(group.rows.count)).font(.caption).foregroundStyle(.secondary)
+                    }
+                    .frame(height: 27)
+                    .contentShape(Rectangle())
+                }
+                if group.workspaceID != nil {
+                    Button { onAction(.newTab(group)) } label: {
+                        Image(systemName: "plus").font(.caption).frame(width: 23, height: 24)
+                            .contentShape(Rectangle())
+                    }
+                    .foregroundStyle(.secondary)
+                    .help(String(localized: "forkConversation.destination.newTab", defaultValue: "New Tab"))
+                }
+            }
+            .buttonStyle(.plain)
+            .padding(.leading, 21)
+            .padding(.trailing, group.workspaceID == nil ? 9 : 2)
+            .background(group.selected && !open ? Color.accentColor.opacity(0.14) : .clear,
+                        in: RoundedRectangle(cornerRadius: 6))
+            .contextMenu {
+                if let id = group.workspaceID {
+                    Button(String(localized: "forkConversation.destination.newTab", defaultValue: "New Tab")) {
+                        onAction(.newTab(group))
+                    }
+                    Button(String(localized: "commandPalette.rename.workspaceTitle", defaultValue: "Rename Workspace")) {
+                        onAction(.rename(id))
+                    }
+                    Divider()
+                    Button(String(localized: "contextMenu.closeWorkspace", defaultValue: "Close Workspace")) {
+                        onAction(.closeWorkspace(id))
+                    }
+                }
+            }
+            if open {
+                ForEach(group.rows) { leaf in
+                    WhispererSessionRow(row: leaf, workspaceID: group.workspaceID, onAction: onAction)
+                        .id(leaf.id)
+                }
+            }
         }
     }
 }
 
 private struct WhispererSessionRow: View {
-    let session: WhispererSession
-    let onOpen: (WhispererSession) -> Void
+    let row: WhispererTree.Leaf
+    let workspaceID: UUID?
+    let onAction: (WhispererAction) -> Void
     @State private var hovered = false
 
-    private var status: (symbol: String, label: String, color: Color) {
-        switch session.status {
-        case "needs-you":
-            ("exclamationmark.circle.fill", String(localized: "feed.status.needsInput", defaultValue: "Needs input"), .orange)
-        case "working":
-            ("circle.dotted", String(localized: "sidebar.status.working", defaultValue: "Working"), .blue)
-        case "done":
-            ("checkmark.circle", String(localized: "sidebar.status.done", defaultValue: "Done"), .green)
-        case "shell":
-            ("terminal", String(localized: "agentSession.web.shellLabel", defaultValue: "Shell"), .secondary)
-        default:
-            ("circle", String(localized: "agent.generic.status.running", defaultValue: "Running"), .secondary)
+    private var status: (String, Color, String) {
+        switch row.session?.status {
+        case "needs-you": ("exclamationmark.circle.fill", .orange, String(localized: "feed.status.needsInput", defaultValue: "Needs input"))
+        case "working": ("circle.dotted", .blue, String(localized: "sidebar.status.working", defaultValue: "Working"))
+        case "done": ("checkmark.circle", .secondary, String(localized: "sidebar.status.done", defaultValue: "Done"))
+        case "running": ("circle", .secondary, String(localized: "agent.generic.status.running", defaultValue: "Running"))
+        default: ("terminal", .secondary, "")
         }
     }
 
     var body: some View {
         let state = status
-        Button { onOpen(session) } label: {
-            HStack(alignment: .top, spacing: 7) {
-                Image(systemName: state.symbol)
-                    .foregroundStyle(state.color)
-                    .frame(width: 14, height: 16)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(verbatim: session.displayTitle)
-                        .font(.system(size: 13, weight: .medium))
-                        .truncationMode(.middle)
-                    HStack(spacing: 6) {
-                        Text(verbatim: session.agentName)
-                            .fontWeight(.medium)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1)
-                            .background(.quaternary, in: RoundedRectangle(cornerRadius: 4))
-                            .fixedSize()
-                        Text(verbatim: session.project).foregroundStyle(.secondary)
-                        Spacer(minLength: 0)
-                        if session.status != "shell" {
-                            Text(verbatim: state.label)
-                                .fontWeight(session.needsInput ? .medium : .regular)
-                                .foregroundStyle(session.needsInput ? Color.primary : .secondary)
-                                .layoutPriority(1)
-                        }
-                    }
-                    .font(.caption)
+        Button {
+            if let tab = row.tab { onAction(.focus(tab)) }
+            else if let session = row.session { onAction(.attach(session, workspaceID)) }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: state.0).foregroundStyle(state.1).frame(width: 14)
+                    .accessibilityLabel(Text(verbatim: state.2))
+                Text(verbatim: row.title).lineLimit(1).truncationMode(.middle)
+                    .fontWeight(row.selected ? .semibold : .regular)
+                Spacer(minLength: 0)
+                if let session = row.session, session.harness != "shell" {
+                    Text(verbatim: session.agentName).font(.caption2).foregroundStyle(.secondary)
+                        .fixedSize()
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .lineLimit(1)
-            .padding(8)
+            .font(.callout)
+            .padding(.horizontal, 7)
+            .frame(height: 26)
+            .background(row.selected ? Color.accentColor.opacity(0.20) :
+                        hovered ? Color.primary.opacity(0.08) : Color.clear,
+                        in: RoundedRectangle(cornerRadius: 6))
             .contentShape(Rectangle())
-            .background(hovered ? Color.primary.opacity(0.08) :
-                        session.needsInput ? Color.orange.opacity(0.09) : Color.clear,
-                        in: RoundedRectangle(cornerRadius: 7))
         }
         .buttonStyle(.plain)
+        .padding(.leading, 32)
         .onHover { hovered = $0 }
-        .help([session.session, session.project, state.label].filter { !$0.isEmpty }.joined(separator: " · "))
+        .help([row.title, row.title == row.session?.session ? "" : row.session?.session ?? "", state.2]
+            .filter { !$0.isEmpty }.joined(separator: " · "))
+        .contextMenu {
+            if let tab = row.tab {
+                Button(String(localized: "command.closeTab.title", defaultValue: "Close Tab")) { onAction(.closeTab(tab)) }
+            }
+        }
     }
 }

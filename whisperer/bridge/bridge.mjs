@@ -20,7 +20,7 @@ export function machines(config = {}) {
 	const hosts = [{ node: 'mac', label: 'Mac', exe: process.execPath, args: [probe] }]
 	if ('boat' in config) {
 		if (typeof config.boat !== 'string' || !/^bx_[A-Za-z0-9_-]{1,64}$/.test(config.boat)) throw new Error('Invalid Boat box ID')
-		hosts.push({ node: 'boat', label: 'Boat', exe: 'boat', args: ['ssh', '--no-update', config.boat, '--', command] })
+		hosts.push({ node: 'boat', label: 'boat.dev', exe: 'boat', args: ['ssh', '--no-update', config.boat, '--', command] })
 	}
 	if ('hetzner' in config) {
 		if (typeof config.hetzner !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,126}$/.test(config.hetzner)) throw new Error('Invalid SSH alias')
@@ -40,7 +40,8 @@ export function sanitize(node, rows) {
 		if (!['codex','claude','agy','shell'].includes(harness) || !['working','needs-you','done','running','shell'].includes(status)) continue
 		const session = clean(row.session)
 		if (!session) continue
-		sessions.set(id, { node, id, pid, created, session, title: session, project: clean(row.project), status, harness })
+		const projectID = typeof row.projectID === 'string' && /^[0-9a-f]{24}$/.test(row.projectID) ? row.projectID : undefined
+		sessions.set(id, { node, id, pid, created, session, title: session, project: clean(row.project), ...(projectID && { projectID }), status, harness })
 	}
 	return [...sessions.values()].sort((a, b) => a.created - b.created || Number(a.id.slice(1)) - Number(b.id.slice(1)))
 }
@@ -49,6 +50,17 @@ export async function poll({ node, label, exe, args }, signal) {
 	try {
 		const { stdout } = await run(exe, args, { signal, timeout: 7000, maxBuffer: 1024 * 1024, killSignal: 'SIGKILL' })
 		const sessions = sanitize(node, JSON.parse(stdout))
+		if (node === 'mac' && sessions.length) {
+			// A shell inside cmux may already be attached via the user's tmux wrapper.
+			// Only inspect Mac client devices. Never compare tty names across hosts.
+			const clients = await run('tmux', ['list-clients', '-F', '#{client_tty} #{pane_id}'],
+				{ timeout: 1200, signal }).catch(() => null)
+			for (const line of clients?.stdout.split('\n') ?? []) {
+				const match = /^\/dev\/(ttys\d+) (%\d+)$/.exec(line)
+				const row = match && sessions.find(s => s.id === match[2])
+				if (row) (row.clients ??= []).push(match[1])
+			}
+		}
 		return { node, label, online: true, updatedAt: Date.now(), sessions }
 	} catch {
 		return { node, label, online: false, updatedAt: Date.now(), sessions: [] }

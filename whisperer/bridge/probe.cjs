@@ -1,12 +1,13 @@
 // Run only on the machine that owns the panes. Never return terminal text,
 // hook payloads, pane titles, full paths, command arguments or error output.
+const { createHash } = require('node:crypto')
 const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
 const { execFileSync } = require('node:child_process')
 
 const separator = '::WHISPERER::'
-const fields = ['pane_id', 'pid', 'session_created', 'pane_current_command', 'b:pane_current_path', 'session_name']
+const fields = ['pane_id', 'pid', 'session_created', 'pane_current_command', 'pane_current_path', 'session_name']
 
 function tmux(...args) {
 	return execFileSync('tmux', args, { timeout: 1200, stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8' })
@@ -62,11 +63,14 @@ function probe() {
 	}
 	const sessions = []
 	for (const line of listing.split('\n')) {
-		const [id, pid, seconds, command, project, session, extra] = line.split(separator)
+		const [id, pid, seconds, command, directory, session, extra] = line.split(separator)
 		if (!session || extra !== undefined || !/^%\d+$/.test(id) || !/^\d+$/.test(seconds) || !/^\d+$/.test(pid)) continue
 		const created = Number(seconds) * 1000
 		const [harness, status] = classify(id, command, created)
-		sessions.push({ id, pid: Number(pid), created, harness, status, project, session })
+		// Distinguish equal directory names without sending full paths to the Mac.
+		const project = path.basename(directory)
+		const projectID = createHash('sha256').update(directory).digest('hex').slice(0, 24)
+		sessions.push({ id, pid: Number(pid), created, harness, status, project, projectID, session })
 	}
 	return sessions
 }

@@ -2,11 +2,21 @@
 
 This Mac fork starts at [cmux 0.65.2](https://github.com/manaflow-ai/cmux/commit/12023d89feb5425c766ba05e8d8e4cfc176e3991). The local tag `whisperer-base-0.65.2` records that revision. The upstream license files remain in place.
 
-Whisperer opens a native sidebar in the tagged Mac build. Each machine has a fixed group. Rows stay in creation order as agent status changes. Use **Needs input** to find pending decisions or search by session, agent, machine or project. Click the close button to use the cmux workspace list. Click **whisperer_** to come back.
+## Sidebar
 
-A click selects the existing terminal panel in this window or attaches a new client to that exact tmux pane. The helper checks the tmux server PID, session creation time and pane number before attaching. It never asks tmux to detach another client. Closing the client normally leaves the tmux session running. Exiting a shell or killing a session still ends it.
+Expand a machine to see workspaces, then expand a workspace to see tabs. Open cmux panels follow the window's tab order. Detached tmux panes appear under their working directory in creation order. Directory names can repeat across checkouts. A machine-local path fingerprint keeps these groups separate.
 
-The phone keeps using its existing Whisperer board. Both clients see sessions on the default tmux server on each machine. Plain processes running directly in cmux and sessions on other tmux sockets are outside this sidebar. The phone and desktop can show different statuses because they infer activity separately.
+- Click a tab to focus it. Select a detached session to attach it. Other sessions in that project open as tabs in the same workspace.
+- Use **+** beside a machine to create a workspace. The cloud icon and titlebar menu offer the same destinations. Remote workspaces start a shell in a new tmux session. New Mac workspaces use a local shell.
+- Use **+** beside an open workspace for another terminal. Right-click for rename and close actions. Closing a tab leaves its tmux session running unless the shell exits or the tmux configuration ends it.
+- Search by machine, workspace, tab, project or agent. **Needs input** appears when a decision is pending. Clearing the filters restores your expanded groups.
+- The sidebar icon beside **whisperer_** switches to the original workspace list. Click **whisperer_** to return.
+
+The tagged app disables the embedded browser and cmux Cloud. Use your default browser for links. The default cmux installation keeps its own settings.
+
+Whisperer remembers a tmux pane identity for each attached tab. When cmux restores a tab, the app looks for that identity in the last snapshot. The attachment command verifies the server PID, session creation time and pane number on the destination. It never asks tmux to detach another client.
+
+The phone keeps using its existing board. Both clients see sessions on the default tmux server on each machine. Plain cmux tabs in this window also appear on the Mac. They do not automatically become tmux sessions. The phone and desktop can show different statuses because they infer activity separately.
 
 ## Local build
 
@@ -20,6 +30,6 @@ git submodule update --init --recursive --depth 1
 ./whisperer/build.sh
 ```
 
-The build script uses the matching installed 0.65.2 cmux-tui helper read-only. It uses the upstream pinned GhosttyKit download and skips the optional Zig CLI helper. The output has a separate app name, debug bundle identifier, socket and build directory. It uses the local backend setting, disables cloud dogfooding and keeps global CLI links unchanged. Double-click `whisperer/Whisperer.command` in Finder to open it. The script rebuilds only this tag and can stop a running copy of this tag. It does not launch the app.
+The build script uses the matching installed 0.65.2 cmux-tui helper read-only. It uses the upstream pinned GhosttyKit download and skips the optional Zig CLI helper. The output has a separate app name, debug bundle identifier, socket and build directory. It uses the local backend setting, disables cloud dogfooding and keeps global CLI links unchanged. Double-click `whisperer/Whisperer.command` in Finder to open it. The script rebuilds only this tag and can stop a running copy of this tag. It does not launch the app. Use `./whisperer/build.sh --build-only` to verify compilation while leaving the running app in place.
 
 The checks exercise the bridge, the native sidebar with synthetic data, and the attachment command against a disposable tmux server. They also verify Swift syntax and Xcode file membership. Run the tagged app to test full window behavior.

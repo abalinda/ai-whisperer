@@ -25,7 +25,7 @@ final class TerminalPanel: Panel, ObservableObject {
     /// The underlying terminal surface
     let surface: TerminalSurface
     // Follow the attachment through splits and workspace moves. Never restore a stale link.
-    var whispererSessionID: String?
+    var whispererLink: WhispererLink?
     private(set) var hasReceivedExplicitInput = false
 
     func recordExplicitInput() {

@@ -418,7 +418,7 @@ struct SidebarDevFooter: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             SidebarFooterButtons(updateViewModel: updateViewModel, fileExplorerState: fileExplorerState, modifierKeyMonitor: modifierKeyMonitor, onSendFeedback: onSendFeedback)
-            if showSidebarDevBuildBanner {
+            if showSidebarDevBuildBanner && !WhispererBridge.isEnabled {
                 Text(String(localized: "debug.devBuildBanner.title", defaultValue: "THIS IS A DEV BUILD"))
                     .cmuxFont(size: 11, weight: .semibold)
                     .foregroundColor(.red)

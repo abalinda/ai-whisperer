@@ -4,7 +4,33 @@ import Foundation
 final class WhispererBridge {
     static let shared = WhispererBridge()
     nonisolated static let isEnabled = Bundle.main.bundleIdentifier == "com.cmuxterm.app.debug.whisperer"
+    static let destinations: [(node: String, label: String, symbol: String)] = {
+        let file = WhispererSnapshot.fileURL.deletingLastPathComponent().appendingPathComponent("machines.json")
+        let config = (try? JSONDecoder().decode([String: String].self, from: Data(contentsOf: file))) ?? [:]
+        var entries = [("mac", "Mac", "laptopcomputer")]
+        if config["boat"] != nil { entries.append(("boat", "boat.dev", "server.rack")) }
+        if config["hetzner"] != nil { entries.append(("hetzner", "Hetzner", "server.rack")) }
+        return entries
+    }()
     private var child: Process?
+
+    // Only store the validated pane identity. A restored command is regenerated
+    // from the current machine configuration and checked on the target host.
+    static func remember(_ id: String, for surface: UUID) {
+        UserDefaults.standard.set(id, forKey: "whisperer.pane." + surface.uuidString)
+    }
+
+    private static let previousSessions = WhispererSnapshot.read()?.machines.flatMap(\.sessions) ?? []
+
+    static func restore(_ surface: UUID?) -> (command: String, link: WhispererLink)? {
+        guard isEnabled, let surface else { return nil }
+        let key = "whisperer.pane." + surface.uuidString
+        guard let id = UserDefaults.standard.string(forKey: key),
+              let row = previousSessions.first(where: { $0.stableID == id }),
+              let command = WhispererAttach.command(for: row) else { return nil }
+        return (command, WhispererLink(node: row.node, sessionID: row.stableID,
+                                       launchName: nil, projectGroup: row.groupKey))
+    }
 
     // Only the tagged local build has a source checkout. Keep one probe for
     // all windows. The pipe closes with the app, including on an abrupt exit.
@@ -12,6 +38,7 @@ final class WhispererBridge {
         guard child?.isRunning != true,
               Self.isEnabled,
               let root = ProcessInfo.processInfo.environment["CMUXTERM_REPO_ROOT"] else { return }
+        _ = Self.previousSessions
         let script = URL(fileURLWithPath: root).appendingPathComponent("whisperer/bridge/bridge.mjs")
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/env")

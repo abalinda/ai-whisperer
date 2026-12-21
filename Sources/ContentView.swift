@@ -11976,13 +11976,9 @@ struct VerticalTabsSidebar: View, Equatable {
         let _ = SidebarProfilingSignposts.end(signpost)
         ZStack(alignment: .bottomLeading) {
             if showsWhisperer {
-                WhispererSidebar(
-                    onOpen: { tabManager.openWhispererSession($0) },
-                    onClose: { showsWhisperer = false }
-                )
-                .padding(.top, SidebarWorkspaceScrollInsets.workspaceList.top)
-                .padding(.bottom, SidebarWorkspaceScrollInsets.workspaceList.bottom)
-                .onAppear { WhispererBridge.shared.startIfNeeded() }
+                WhispererWindowSidebar(manager: tabManager, onClose: { showsWhisperer = false })
+                    .padding(.top, SidebarWorkspaceScrollInsets.workspaceList.top)
+                    .padding(.bottom, 40)
             } else {
                 VStack(spacing: 0) {
                     if WhispererBridge.isEnabled {
@@ -15734,6 +15730,7 @@ private struct SidebarFooter: View {
 }
 
 struct SidebarFooterButtons: View {
+    @EnvironmentObject private var tabManager: TabManager
     @Environment(\.cmuxAccentColor) private var cmuxAccent
     private var accountFlow: HostAccountFlow? { AppDelegate.shared?.auth?.accountFlow }
     var updateViewModel: UpdateStateModel
@@ -15775,7 +15772,7 @@ struct SidebarFooterButtons: View {
         HStack(spacing: 4) {
             if shows(.account) || shows(.mobileConnect) || shows(.help) || shows(.cloud) {
                 HStack(spacing: 0) {
-                    if shows(.account), CmuxFeatureFlags.shared.isSidebarAccountButtonEnabled {
+                    if !WhispererBridge.isEnabled, shows(.account), CmuxFeatureFlags.shared.isSidebarAccountButtonEnabled {
                         SidebarAccountMenuButton()
                     }
                     if shows(.mobileConnect), CmuxFeatureFlags.shared.isMobileConnectButtonEnabled {
@@ -15785,7 +15782,9 @@ struct SidebarFooterButtons: View {
                         SidebarHelpMenuButton(onSendFeedback: onSendFeedback)
                     }
                     // Right of Help and left of Upgrade, per the footer design.
-                    if shows(.cloud) {
+                    if WhispererBridge.isEnabled {
+                        WhispererMachineMenu(manager: tabManager)
+                    } else if shows(.cloud) {
                         SidebarCloudButton()
                     }
                 }
@@ -15796,7 +15795,7 @@ struct SidebarFooterButtons: View {
                (showModifierHoldHints && modifierKeyMonitor.isModifierPressed) || isShortcutPopoverPresented {
                 ShortcutDiscoveryButton(isPopoverPresented: $isShortcutPopoverPresented)
             }
-            if shows(.upgrade),
+            if !WhispererBridge.isEnabled, shows(.upgrade),
                SidebarFooterPresentationPolicy.isUpgradeVisible(
                    isProActive: accountFlow?.planTier?.includesPro == true,
                    isProStatusKnown: isProStatusKnownForUpgrade
@@ -15828,7 +15827,7 @@ struct SidebarFooterButtons: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .task(id: billingPlanRefreshID) {
-            guard let flow = accountFlow, flow.isAuthenticated else { return }
+            guard !WhispererBridge.isEnabled, let flow = accountFlow, flow.isAuthenticated else { return }
             await flow.refreshBillingPlan()
         }
     }
@@ -15927,7 +15926,7 @@ private struct SidebarHelpMenuButton: View {
                 accessibilityIdentifier: "SidebarHelpMenuOptionWelcome",
                 isExternalLink: false
             )
-            if let offer = ProUpgradePresenter.currentUpgradeOffer {
+            if !WhispererBridge.isEnabled, let offer = ProUpgradePresenter.currentUpgradeOffer {
                 helpOptionButton(
                     title: ProUpgradePresenter.upgradeMenuTitle(for: offer),
                     action: .upgrade,
@@ -15949,12 +15948,14 @@ private struct SidebarHelpMenuButton: View {
                 accessibilityIdentifier: "SidebarHelpMenuOptionKeyboardShortcuts",
                 isExternalLink: false
             )
-            helpOptionButton(
-                title: String(localized: "menu.view.importFromBrowser", defaultValue: "Import Browser Data…"),
-                action: .importBrowserData,
-                accessibilityIdentifier: "SidebarHelpMenuOptionImportBrowserData",
-                isExternalLink: false
-            )
+            if !WhispererBridge.isEnabled {
+                helpOptionButton(
+                    title: String(localized: "menu.view.importFromBrowser", defaultValue: "Import Browser Data…"),
+                    action: .importBrowserData,
+                    accessibilityIdentifier: "SidebarHelpMenuOptionImportBrowserData",
+                    isExternalLink: false
+                )
+            }
             helpOptionButton(
                 title: String(localized: "sidebar.help.sendFeedback", defaultValue: "Send Feedback"),
                 action: .sendFeedback,

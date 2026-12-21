@@ -17,4 +17,8 @@ fi
 xcodebuild -version
 xcrun metal --version
 command -v bun >/dev/null || { echo 'Install Bun 1.3.14 first.' >&2; exit 1; }
-exec ./scripts/reload.sh --tag whisperer --name 'Whisperer cmux' --no-global-cli-links --swift-frontend-workaround
+if [[ $# -gt 1 || ( $# -eq 1 && "$1" != "--build-only" ) ]]; then
+  echo 'Usage: whisperer/build.sh [--build-only]' >&2
+  exit 2
+fi
+exec ./scripts/reload.sh --tag whisperer --name 'Whisperer cmux' --no-global-cli-links --swift-frontend-workaround "$@"

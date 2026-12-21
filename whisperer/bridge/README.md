@@ -25,7 +25,7 @@ The Mac contacts each host independently via `boat ssh` or `ssh`. Configure the 
 
 ## Privacy and freshness
 
-Each machine runs a read-only probe. It estimates Claude and Antigravity status from hook state and Codex status from the visible terminal tail. The snapshot includes machine health, tmux pane ID, server PID, session creation time, session name, directory basename, harness and status. Keep sensitive information out of session and directory names. Terminal text and hook payloads stay on the source machine.
+Each machine runs a read-only probe. It estimates Claude and Antigravity status from hook state and Codex status from the visible terminal tail. The snapshot includes machine health, tmux pane ID, server PID, session creation time, session name, directory basename, a directory fingerprint, harness and status. Mac rows also contain the names of attached local tty devices so the sidebar can match an existing terminal. Keep sensitive information out of session and directory names. Terminal text and hook payloads stay on the source machine.
 
 The bridge waits three seconds between local checks and eight seconds between remote checks. A failed probe marks only its machine offline. The sidebar ignores snapshots older than 30 seconds.
 

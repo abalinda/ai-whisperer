@@ -7,24 +7,25 @@ import SwiftUI
 struct SidebarPreview {
     static let sample: [WhispererSnapshot.Machine] = {
         func machine(_ name: String, _ rows: [(String, String, String, String)]) -> WhispererSnapshot.Machine {
+            let node = name == "boat.dev" ? "boat" : name.lowercased()
             let sessions = rows.enumerated().map { index, row in
-                WhispererSession(node: name, id: "%\(index)", session: row.0, title: row.0, status: row.1,
+                WhispererSession(node: node, id: "%\(index)", session: row.0, title: row.0, status: row.1,
                                  harness: row.2, project: row.3, created: Int64(index + 1), pid: 42)
             }
-            return .init(node: name, label: name, online: !rows.isEmpty, updatedAt: 1_000, sessions: sessions)
+            return .init(node: node, label: name, online: !rows.isEmpty, updatedAt: 1_000, sessions: sessions)
         }
         return [
             machine("Mac", [
-                ("sidebar-layout", "working", "codex", "desktop"),
-                ("review-photo-uploads", "needs-you", "claude", "mobile"),
-                ("theme-switch", "done", "agy", "design"),
+                ("Sidebar layout", "working", "codex", "Whisperer"),
+                ("Photo uploads", "needs-you", "claude", "Whisperer"),
+                ("Theme switch", "done", "agy", "Design"),
             ]),
-            machine("Development", [
-                ("session-sync", "needs-you", "codex", "server"),
-                ("test-notifications", "running", "claude", "companion"),
-                ("diagnostics", "shell", "shell", "tools"),
+            machine("boat.dev", [
+                ("Session sync", "done", "codex", "Backend"),
+                ("Notifications", "running", "claude", "Backend"),
+
             ]),
-            machine("Office", []),
+            machine("Hetzner", []),
         ]
     }()
 
@@ -38,7 +39,15 @@ struct SidebarPreview {
         let app = NSApplication.shared
         app.setActivationPolicy(.prohibited)
         app.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
-        let view = WhispererSidebar(onOpen: { _ in }, onClose: {}, previewMachines: sample)
+        let workspace = UUID()
+        let row = sample[0].sessions[0]
+        let tabs = [WhispererTab(workspaceID: workspace, stableWorkspaceID: workspace, panelID: UUID(),
+                                 workspaceTitle: row.project, title: row.title, selected: true,
+                                 link: WhispererLink(node: row.node, sessionID: row.stableID,
+                                                     launchName: nil, projectGroup: row.groupKey)),
+                    WhispererTab(workspaceID: workspace, stableWorkspaceID: workspace, panelID: UUID(),
+                                 workspaceTitle: row.project, title: "Terminal", selected: false)]
+        let view = WhispererSidebar(tabs: tabs, onAction: { _ in }, onClose: {}, previewMachines: sample)
             .frame(width: CGFloat(width), height: 590)
             .background(Color(nsColor: .windowBackgroundColor))
             .environment(\.colorScheme, dark ? .dark : .light)

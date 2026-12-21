@@ -93,11 +93,28 @@ extension AppDelegate {
                 return isDeletableGlobalAction(action, cmuxConfigStore: cmuxConfigStore)
             }
         )
-        return renderNewWorkspaceContextMenu(
+        let menu = renderNewWorkspaceContextMenu(
             model: model,
             context: context,
             cmuxConfigStore: cmuxConfigStore
         )
+        guard WhispererBridge.isEnabled else { return menu }
+        let result = menu ?? NSMenu()
+        if !result.items.isEmpty { result.insertItem(.separator(), at: 0) }
+        for target in WhispererBridge.destinations.reversed() {
+            let item = NSMenuItem(title: target.label, action: #selector(openWhispererMachine(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = [context.windowId.uuidString, target.node]
+            item.image = NSImage(systemSymbolName: target.symbol, accessibilityDescription: nil)
+            result.insertItem(item, at: 0)
+        }
+        return result
+    }
+
+    @objc private func openWhispererMachine(_ sender: NSMenuItem) {
+        guard let target = sender.representedObject as? [String], target.count == 2,
+              let context = mainWindowContexts.values.first(where: { $0.windowId.uuidString == target[0] }) else { return }
+        context.tabManager.newWhispererWorkspace(node: target[1])
     }
 
     /// Feature gates for built-in plus-menu rows, evaluated when the menu

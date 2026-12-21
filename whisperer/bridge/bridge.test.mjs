@@ -72,7 +72,7 @@ test('local and remote probe produce the same scoped snapshot with no pane conte
 	fs.writeFileSync(path.join(state, '3.json'), '{"hook_event_name":"Notification","message":"unexpected"}')
 	fs.writeFileSync(path.join(state, '4.agy.json'), '{"agent_state":"idle"}')
 	const records = ['zsh', 'codex', 'claude', 'agy'].map((cmd, i) =>
-		['%' + (i + 1), 123, 1700000000, cmd, 'project', 'task-' + i].join('::WHISPERER::'))
+		['%' + (i + 1), 123, 1700000000, cmd, (i ? '/work/' : '/archive/') + 'project', 'task-' + i].join('::WHISPERER::'))
 	fs.writeFileSync(path.join(home,'tmux'), [
 		'#!/bin/sh',
 		'case "$1" in',
@@ -86,6 +86,7 @@ test('local and remote probe produce the same scoped snapshot with no pane conte
 	const snapshot = path.join(dir, 'sessions.json')
 	const raw = fs.readFileSync(snapshot, 'utf8')
 	assert.ok(!raw.includes('unexpected'))
+	assert.ok(!raw.includes('/work/') && !raw.includes('/archive/'))
 	assert.equal(fs.statSync(dir).mode & 0o777, 0o700)
 	assert.equal(fs.statSync(snapshot).mode & 0o777, 0o600)
 	const { version, machines: [machine] } = JSON.parse(raw)
@@ -93,6 +94,9 @@ test('local and remote probe produce the same scoped snapshot with no pane conte
 	assert.equal(machine.online, true)
 	assert.deepEqual(machine.sessions.map(s => s.status), ['shell', 'working', 'needs-you', 'done'])
 	assert.equal(machine.sessions[0].created, 1700000000000)
+	assert.ok(machine.sessions.every(s => s.project === 'project'))
+	assert.notEqual(machine.sessions[0].projectID, machine.sessions[1].projectID)
+	assert.equal(machine.sessions[1].projectID, machine.sessions[2].projectID)
 	const [, remote] = machines({ hetzner: 'example' })
 	const { stdout } = await run('/bin/sh', ['-c', remote.args.at(-1)], { env })
 	assert.deepEqual(sanitize('mac', JSON.parse(stdout)), machine.sessions)
