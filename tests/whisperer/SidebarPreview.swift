@@ -65,5 +65,35 @@ struct SidebarPreview {
             fatalError("Could not encode the preview bitmap")
         }
         try png.write(to: URL(fileURLWithPath: CommandLine.arguments[1]))
+        checkFocusedTabMove(in: window)
+    }
+
+    @MainActor
+    private static func checkFocusedTabMove(in window: NSWindow) {
+        let suite = "whisperer-test-" + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let panel = UUID(), source = UUID(), destination = UUID()
+        let sibling = WhispererTab(workspaceID: source, stableWorkspaceID: source, panelID: UUID(),
+                                   workspaceTitle: "Source", title: "Shell", selected: false)
+        func sidebar(_ workspace: UUID) -> some View {
+            let focused = WhispererTab(workspaceID: workspace, stableWorkspaceID: workspace, panelID: panel,
+                                       workspaceTitle: "Work", title: "Editor", selected: true)
+            return WhispererSidebar(tabs: [sibling, focused], onAction: { _ in }, onClose: {})
+                .defaultAppStorage(defaults)
+                .frame(width: 260, height: 500)
+        }
+
+        let host = NSHostingView(rootView: sidebar(source))
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        func isExpanded(_ id: UUID) -> Bool {
+            defaults.string(forKey: "whisperer.openWorkspaces")?.contains(id.uuidString) == true
+        }
+        precondition(isExpanded(source), "Source must be visible before moving the tab")
+        host.rootView = sidebar(destination)
+        host.layoutSubtreeIfNeeded()
+        precondition(isExpanded(destination), "Moving the focused tab must reveal its new workspace")
+        print("Focused tab move reveals the new workspace")
     }
 }
