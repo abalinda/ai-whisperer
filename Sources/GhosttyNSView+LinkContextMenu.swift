@@ -50,7 +50,8 @@ extension GhosttyNSView {
             embeddedBrowserIsAvailable: BrowserAvailabilitySettings.isEnabled()
         )
         guard let offer = policy.offer(
-            forCandidate: whispererLink(at: pointerLocation) ?? terminalSurface.hostedView.linkHoverIndicatorView.url,
+            forCandidate: WhispererTerminal.destination(runtime: terminalSurface.hostedView.linkHoverIndicatorView.url,
+                                                       visible: whispererLink(at: pointerLocation)),
             fileResolution: fileResolution
         ) else {
             return

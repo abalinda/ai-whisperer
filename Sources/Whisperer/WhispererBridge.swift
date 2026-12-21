@@ -20,16 +20,32 @@ final class WhispererBridge {
         UserDefaults.standard.set(id, forKey: "whisperer.pane." + surface.uuidString)
     }
 
-    private static let previousSessions = WhispererSnapshot.read()?.machines.flatMap(\.sessions) ?? []
+    private static let previousMachines = WhispererSnapshot.read()?.machines ?? []
+
+    // A failed last poll has no rows. Recover only a previously bound remote
+    // identity. The destination rechecks PID, creation time and pane before attach.
+    nonisolated static func restoreRow(_ id: String, machines: [WhispererSnapshot.Machine]) -> WhispererSession? {
+        let fields = id.components(separatedBy: ":")
+        guard fields.count == 4,
+              let machine = machines.first(where: { $0.node == fields[0] }) else { return nil }
+        if let row = machine.sessions.first(where: { $0.stableID == id }) { return row }
+        guard !machine.online, machine.node == "hetzner" || machine.node == "boat",
+              let pid = Int(fields[1]), pid > 0,
+              let created = Int64(fields[3]), created > 0, created.isMultiple(of: 1000),
+              fields[2].range(of: #"\A%[0-9]{1,10}\z"#, options: .regularExpression) != nil else { return nil }
+        let row = WhispererSession(node: machine.node, id: fields[2], session: "", title: "",
+                                   status: "running", harness: "shell", project: "", created: created, pid: pid)
+        return row.stableID == id ? row : nil
+    }
 
     static func restore(_ surface: UUID?) -> (command: String, link: WhispererLink)? {
         guard isEnabled, let surface else { return nil }
         let key = "whisperer.pane." + surface.uuidString
         guard let id = UserDefaults.standard.string(forKey: key),
-              let row = previousSessions.first(where: { $0.stableID == id }),
+              let row = restoreRow(id, machines: previousMachines),
               let command = WhispererAttach.command(for: row) else { return nil }
         return (command, WhispererLink(node: row.node, sessionID: row.stableID,
-                                       launchName: nil, projectGroup: row.groupKey))
+                                       launchName: nil, projectGroup: row.session.isEmpty ? nil : row.groupKey))
     }
 
     // Only the tagged local build has a source checkout. Keep one probe for
@@ -38,7 +54,7 @@ final class WhispererBridge {
         guard child?.isRunning != true,
               Self.isEnabled,
               let root = ProcessInfo.processInfo.environment["CMUXTERM_REPO_ROOT"] else { return }
-        _ = Self.previousSessions
+        _ = Self.previousMachines
         let script = URL(fileURLWithPath: root).appendingPathComponent("whisperer/bridge/bridge.mjs")
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/env")

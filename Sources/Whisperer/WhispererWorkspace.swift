@@ -24,6 +24,7 @@ struct WhispererWindowSidebar: View {
             WhispererBridge.shared.startIfNeeded()
             refresh()
         }
+        .onReceive(NotificationCenter.default.publisher(for: .whispererTabOrderChanged)) { _ in refresh() }
         .onChange(of: manager.selectedTabId) { refresh() }
         .onChange(of: manager.tabs.map(\.id)) { refresh() }
         .onChange(of: manager.selectedWorkspace?.focusedPanelId) { refresh() }
@@ -35,13 +36,35 @@ struct WhispererWindowSidebar: View {
     }
 }
 
+extension Notification.Name {
+    static let whispererTabOrderChanged = Notification.Name("whisperer.tabOrderChanged")
+}
+
+extension Workspace {
+    var whispererPanelIDs: [UUID] {
+        guard layoutMode == .canvas else { return orderedPanelIds }
+        let canvas = canvasModel.layout.allPanelIds.map(\.rawValue)
+        return canvas + orderedPanelIds.filter { !canvas.contains($0) }
+    }
+
+    func whispererPaneKey(_ panel: UUID) -> String? {
+        if layoutMode == .canvas { return canvasModel.paneID(containing: panel).map { String(describing: $0) } }
+        return paneId(forPanelId: panel).map { String(describing: $0) }
+    }
+
+    func whispererSiblings(_ panel: UUID) -> [UUID] {
+        guard let key = whispererPaneKey(panel) else { return [] }
+        return whispererPanelIDs.filter { whispererPaneKey($0) == key }
+    }
+}
+
 extension TabManager {
     func whispererTabs() -> [WhispererTab] {
         tabs.flatMap { workspace -> [WhispererTab] in
             let directory = (workspace.currentDirectory as NSString).lastPathComponent
             let label = workspace.customTitle ?? (directory.isEmpty ? workspace.title : directory)
             let name = label.isEmpty ? String(localized: "commandPalette.kind.terminal", defaultValue: "Terminal") : label
-            return workspace.orderedPanelIds.compactMap { id in
+            return workspace.whispererPanelIDs.compactMap { id in
                 guard let panel = workspace.panels[id] else { return nil }
                 let terminal = panel as? TerminalPanel
                 var tty: String?
@@ -54,22 +77,23 @@ extension TabManager {
                     workspaceTitle: name, title: workspace.panelTitle(panelId: id) ?? panel.displayTitle,
                     selected: selectedTabId == workspace.id && workspace.focusedPanelId == id,
                     link: terminal?.surface.renderHealth == .shellExited ? nil : terminal?.whispererLink,
-                    localTTY: tty
+                    localTTY: tty, paneKey: workspace.whispererPaneKey(id)
                 )
             }
         }
     }
 
     func resolveLaunchedShells(_ machines: [WhispererSnapshot.Machine]) {
-        for workspace in tabs {
-            for case let panel as TerminalPanel in workspace.panels.values {
-                guard let link = panel.whispererLink, let name = link.launchName,
-                      let host = machines.first(where: { $0.node == link.node }),
-                      let row = host.sessions.first(where: { $0.session == name }) else { continue }
-                panel.whispererLink = WhispererLink(node: row.node, sessionID: row.stableID,
-                                                    launchName: nil, projectGroup: nil)
-                WhispererBridge.remember(row.stableID, for: panel.stableSurfaceId)
-            }
+        for tab in whispererTabs() {
+            guard let link = tab.link,
+                  let host = machines.first(where: { $0.node == link.node && $0.online }),
+                  let row = tab.currentSession(in: host.sessions),
+                  link.sessionID != row.stableID,
+                  let workspace = tabs.first(where: { $0.id == tab.workspaceID }),
+                  let panel = workspace.terminalPanel(for: tab.panelID) else { continue }
+            panel.whispererLink = WhispererLink(node: row.node, sessionID: row.stableID, launchName: nil,
+                                               projectGroup: link.projectGroup == nil ? nil : row.groupKey)
+            WhispererBridge.remember(row.stableID, for: panel.stableSurfaceId)
         }
     }
 
@@ -104,11 +128,22 @@ extension TabManager {
             } else {
                 _ = newWhispererShell(node: group.node, in: workspace)
             }
+        case .reorder(let source, let target):
+            guard source.workspaceID == target.workspaceID,
+                  let workspace = tabs.first(where: { $0.id == source.workspaceID }) else { return }
+            let siblings = workspace.whispererSiblings(source.panelID)
+            guard let from = siblings.firstIndex(of: source.panelID),
+                  let to = siblings.firstIndex(of: target.panelID) else { return }
+            _ = workspace.reorderSurface(panelId: source.panelID, by: to - from)
+        case .moveWorkspace(let id, let target, let before):
+            _ = reorderWorkspace(tabId: id, before: before ? target : nil, after: before ? nil : target, isDragOperation: true)
         case .rename(let id):
             guard let workspace = tabs.first(where: { $0.id == id }) else { return }
             selectWorkspace(workspace)
             AppDelegate.shared?.requestCommandPaletteRenameWorkspace()
         case .closeWorkspace(let id):
+            let nodes = Set(whispererTabs().filter { $0.workspaceID == id }.map { $0.link?.node ?? "mac" })
+            guard nodes.count == 1 else { return }
             _ = closeWorkspaceWithConfirmation(tabId: id)
         case .closeTab(let tab):
             closePanelWithConfirmation(tabId: tab.workspaceID, surfaceId: tab.panelID)
@@ -141,10 +176,12 @@ extension TabManager {
             guard let existing = tabs.first(where: { $0.id == workspaceID }),
                   let pane = existing.bonsplitController.focusedPaneId else { return nil }
             selectWorkspace(existing)
+            let anchor = existing.focusedPanelId
             guard let panel = existing.newTerminalSurface(
                 inPane: pane, focus: true, initialCommand: command,
                 suppressWorkspaceRemoteStartupCommand: true, inheritStartupWork: false
             ) else { return nil }
+            if let anchor { existing.joinNewPanelIntoCanvasPane(panel.id, anchor: anchor) }
             workspace = existing
             terminal = panel
             if link.node != "mac" { existing.trackRemoteTerminalSurface(panel.id) }
@@ -157,7 +194,23 @@ extension TabManager {
             terminal = panel
         }
         terminal.whispererLink = link
-        if let id = link.sessionID { WhispererBridge.remember(id, for: terminal.stableSurfaceId) }
+        if let id = link.sessionID {
+            WhispererBridge.remember(id, for: terminal.stableSurfaceId)
+        } else if link.launchName != nil {
+            // The titlebar also creates remote shells with the session tree hidden.
+            WhispererBridge.shared.startIfNeeded()
+            Task { @MainActor [weak self, weak terminal] in
+                for _ in 0..<20 {
+                    guard terminal?.whispererLink?.launchName != nil, self != nil else { return }
+                    let hosts = await Task.detached(priority: .utility) {
+                        WhispererSnapshot.read()?.availableMachines(at: Int64(Date().timeIntervalSince1970 * 1000)) ?? []
+                    }.value
+                    guard terminal?.surface.renderHealth != .shellExited else { return }
+                    self?.resolveLaunchedShells(hosts)
+                    try? await Task.sleep(for: .seconds(3))
+                }
+            }
+        }
         workspace.setPanelCustomTitle(panelId: terminal.id, title: tabTitle, source: .auto)
         workspace.focusPanel(terminal.id)
         return terminal

@@ -80,6 +80,25 @@ struct SidebarCheck {
         let switchedTree = WhispererTree(snapshot: [current], tabs: [moved])
         precondition(switchedTree.machines[0].groups[0].rows[0].session == switched)
         precondition(switchedTree.machines[0].groups[0].id == switched.groupKey)
+        precondition(remotes.machines.allSatisfy { !$0.groups[0].canClose })
+        precondition(project.canClose)
+        let treeRows = tree.machines[0].groups[0]
+        let twin = WhispererSession(node: first.node, id: "%99", session: first.session, title: first.title,
+                                     status: first.status, harness: first.harness, project: first.project,
+                                     created: first.created, pid: first.pid)
+        let pair = WhispererTree.Group(id: "pair", node: first.node, title: "Pair", workspaceID: nil,
+                                      rows: [.init(tab: nil, session: first), .init(tab: nil, session: twin)])
+        precondition(pair.label(for: pair.rows[0]) != pair.label(for: pair.rows[1]))
+        let ordered = treeRows.moved(treeRows.rows[2].id, onto: treeRows.rows[0])!
+        let saved = WhispererTree(snapshot: groups, tabs: [], detachedOrder: ordered)
+        precondition(saved.machines[0].groups[0].rows.map(\.id) == ordered)
+        precondition(saved.machines[1].groups[0].rows[0].session?.node == "other")
+        precondition(project.moved(project.rows[0].id, onto: project.rows[1]) == [project.rows[1].id, project.rows[0].id])
+        precondition(project.moved(project.rows[0].id, onto: project.rows[2]) == nil)
+        var otherPane = attached
+        otherPane.paneKey = "split"
+        let split = WhispererTree(snapshot: [mac], tabs: [shell, otherPane]).machines[0].groups[0]
+        precondition(split.moved(split.rows[0].id, onto: split.rows[1]) == nil)
         let partial = snapshot.availableMachines(at: 122_000)
         precondition(partial[0].online && !partial[1].online && partial[1].sessions.isEmpty)
         precondition(snapshot.availableMachines(at: 130_001).allSatisfy { !$0.online && $0.sessions.isEmpty })

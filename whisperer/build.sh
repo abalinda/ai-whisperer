@@ -21,4 +21,7 @@ if [[ $# -gt 1 || ( $# -eq 1 && "$1" != "--build-only" ) ]]; then
   echo 'Usage: whisperer/build.sh [--build-only]' >&2
   exit 2
 fi
-exec ./scripts/reload.sh --tag whisperer --name 'Whisperer cmux' --no-global-cli-links --swift-frontend-workaround "$@"
+./scripts/reload.sh --tag whisperer --name 'Whisperer cmux' --no-global-cli-links --swift-frontend-workaround "$@"
+if [[ $# -eq 0 && -d "/Applications/Whisperer cmux.app" ]]; then
+  ./whisperer/install.sh
+fi

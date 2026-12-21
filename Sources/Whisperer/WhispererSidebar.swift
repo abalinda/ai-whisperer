@@ -11,10 +11,15 @@ struct WhispererSidebar: View {
     @State private var needsInputOnly = false
     @AppStorage("whisperer.closedMachines") private var closedMachines = ""
     @AppStorage("whisperer.openWorkspaces") private var openWorkspaces = ""
+    @AppStorage("whisperer.detachedOrder") private var detachedOrder = ""
+    @State private var dropTarget: String?
     @State private var searchCollapsed = Set<String>()
 
     private var filtering: Bool { needsInputOnly || !query.trimmingCharacters(in: .whitespaces).isEmpty }
-    private var tree: WhispererTree { WhispererTree(snapshot: previewMachines ?? liveMachines, tabs: tabs) }
+    private var tree: WhispererTree {
+        WhispererTree(snapshot: previewMachines ?? liveMachines, tabs: tabs,
+                      detachedOrder: detachedOrder.split(separator: "\n").map(String.init))
+    }
     private var selected: WhispererTab? { tabs.first(where: \.selected) }
 
     var body: some View {
@@ -76,7 +81,7 @@ struct WhispererSidebar: View {
                     }
                     .padding(.horizontal, 7)
                 }
-                .onChange(of: selected?.panelID, initial: true) { _, panel in
+                .onChange(of: filtering ? nil : selected?.panelID, initial: true) { _, panel in
                     guard let panel, !filtering, previewMachines == nil else { return }
                     for machine in source.machines {
                         if let group = machine.groups.first(where: \.selected) {
@@ -168,7 +173,7 @@ struct WhispererSidebar: View {
             .padding(.trailing, 2)
             if open {
                 ForEach(machine.groups) { group in
-                    workspace(group)
+                    workspace(group, in: machine)
                 }
                 if machine.groups.isEmpty && machine.online {
                     Text(String(localized: "cli.vault.sessions.empty", defaultValue: "No sessions."))
@@ -179,7 +184,7 @@ struct WhispererSidebar: View {
         }
     }
 
-    private func workspace(_ group: WhispererTree.Group) -> some View {
+    private func workspace(_ group: WhispererTree.Group, in machine: WhispererTree.Machine) -> some View {
         let open = expanded(group.id, machine: false)
         return VStack(alignment: .leading, spacing: 1) {
             HStack(spacing: 0) {
@@ -220,26 +225,84 @@ struct WhispererSidebar: View {
                     Button(String(localized: "commandPalette.rename.workspaceTitle", defaultValue: "Rename Workspace")) {
                         onAction(.rename(id))
                     }
-                    Divider()
-                    Button(String(localized: "contextMenu.closeWorkspace", defaultValue: "Close Workspace")) {
-                        onAction(.closeWorkspace(id))
+                    if group.canClose {
+                        Divider()
+                        Button(String(localized: "contextMenu.closeWorkspace", defaultValue: "Close Workspace")) {
+                            onAction(.closeWorkspace(id))
+                        }
                     }
                 }
             }
+            .modifier(WhispererDrag(id: group.canClose ? group.workspaceID.map { "workspace-" + $0.uuidString } : nil, target: $dropTarget) { key in
+                guard let destination = group.workspaceID, group.canClose,
+                      let from = machine.groups.firstIndex(where: { $0.canClose && $0.workspaceID.map { "workspace-" + $0.uuidString } == key }),
+                      let to = machine.groups.firstIndex(where: { $0.id == group.id }),
+                      let source = machine.groups[from].workspaceID, from != to else { return false }
+                onAction(.moveWorkspace(source, destination, from > to))
+                return true
+            })
             if open {
                 ForEach(group.rows) { leaf in
-                    WhispererSessionRow(row: leaf, workspaceID: group.workspaceID, onAction: onAction)
-                        .id(leaf.id)
+                    let peers = group.peers(of: leaf)
+                    WhispererSessionRow(row: leaf, label: group.label(for: leaf), workspaceID: group.workspaceID, onAction: onAction,
+                                         peers: peers, move: { source, target in
+                        move(source, onto: target, in: group)
+                    })
+                    .modifier(WhispererDrag(id: peers.count > 1 ? leaf.id : nil, target: $dropTarget) { id in
+                        move(id, onto: leaf, in: group)
+                    })
+                    .id(leaf.id)
                 }
             }
         }
+    }
+
+    private func move(_ id: String, onto target: WhispererTree.Leaf, in group: WhispererTree.Group) -> Bool {
+        guard let order = group.moved(id, onto: target) else { return false }
+        if let tab = target.tab {
+            guard let source = group.rows.first(where: { $0.id == id })?.tab else { return false }
+            onAction(.reorder(source, tab))
+        } else {
+            let existing = detachedOrder.split(separator: "\n").map(String.init)
+            let live = Set(liveMachines.flatMap(\.sessions).map(\.stableID))
+            let online = Set(liveMachines.filter(\.online).map(\.node))
+            let retained = existing.filter { key in
+                !order.contains(key) && (live.contains(key) || !online.contains(String(key.prefix { $0 != ":" })))
+            }
+            detachedOrder = (retained + order).joined(separator: "\n")
+        }
+        return true
+    }
+}
+
+private struct WhispererDrag: ViewModifier {
+    let id: String?
+    @Binding var target: String?
+    let drop: (String) -> Bool
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if let id {
+            content
+                .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.accentColor, lineWidth: target == id ? 1.5 : 0)
+                    .allowsHitTesting(false))
+                .draggable("whisperer:" + id)
+                .dropDestination(for: String.self) { values, _ in
+                    guard let value = values.first, value.hasPrefix("whisperer:") else { return false }
+                    return drop(String(value.dropFirst("whisperer:".count)))
+                } isTargeted: { over in
+                    if over { target = id } else if target == id { target = nil }
+                }
+        } else { content }
     }
 }
 
 private struct WhispererSessionRow: View {
     let row: WhispererTree.Leaf
+    let label: String
     let workspaceID: UUID?
     let onAction: (WhispererAction) -> Void
+    let peers: [WhispererTree.Leaf]
+    let move: (String, WhispererTree.Leaf) -> Bool
     @State private var hovered = false
 
     private var status: (String, Color, String) {
@@ -261,7 +324,7 @@ private struct WhispererSessionRow: View {
             HStack(spacing: 6) {
                 Image(systemName: state.0).foregroundStyle(state.1).frame(width: 14)
                     .accessibilityLabel(Text(verbatim: state.2))
-                Text(verbatim: row.title).lineLimit(1).truncationMode(.middle)
+                Text(verbatim: label).lineLimit(1).truncationMode(.middle)
                     .fontWeight(row.selected ? .semibold : .regular)
                 Spacer(minLength: 0)
                 if let session = row.session, session.harness != "shell" {
@@ -280,9 +343,17 @@ private struct WhispererSessionRow: View {
         .buttonStyle(.plain)
         .padding(.leading, 32)
         .onHover { hovered = $0 }
-        .help([row.title, row.title == row.session?.session ? "" : row.session?.session ?? "", state.2]
+        .help([label, row.title == row.session?.session ? "" : row.session?.session ?? "", state.2]
             .filter { !$0.isEmpty }.joined(separator: " · "))
         .contextMenu {
+            if peers.count > 1, let index = peers.firstIndex(where: { $0.id == row.id }) {
+                Button(String(localized: "contextMenu.moveUp", defaultValue: "Move Up")) {
+                    if index > 0 { _ = move(row.id, peers[index - 1]) }
+                }.disabled(index == 0)
+                Button(String(localized: "contextMenu.moveDown", defaultValue: "Move Down")) {
+                    if index + 1 < peers.count { _ = move(row.id, peers[index + 1]) }
+                }.disabled(index + 1 == peers.count)
+            }
             if let tab = row.tab {
                 Button(String(localized: "command.closeTab.title", defaultValue: "Close Tab")) { onAction(.closeTab(tab)) }
             }

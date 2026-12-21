@@ -13384,6 +13384,19 @@ final class Workspace: Identifiable, ObservableObject, FilePreviewTabMetadataHos
 
         let workspaceTargets = app.workspaceMoveTargets(forBonsplitTab: tabId.uuid)
         var destinations: [TabContextMoveDestination] = []
+        if WhispererBridge.isEnabled {
+            let peers = whispererSiblings(panelId)
+            if let index = peers.firstIndex(of: panelId) {
+                if index > 0 {
+                    destinations.append(TabContextMoveDestination(id: "whisperer-left",
+                        title: String(localized: "shortcut.moveSurfaceLeft.label", defaultValue: "Reorder Surface Left")))
+                }
+                if index + 1 < peers.count {
+                    destinations.append(TabContextMoveDestination(id: "whisperer-right",
+                        title: String(localized: "shortcut.moveSurfaceRight.label", defaultValue: "Reorder Surface Right")))
+                }
+            }
+        }
         if app.canMoveSurfaceToNewWorkspace(panelId: panelId) {
             destinations.append(TabContextMoveDestination(
                 id: Self.bonsplitMoveNewWorkspaceDestinationId,
@@ -13405,7 +13418,9 @@ final class Workspace: Identifiable, ObservableObject, FilePreviewTabMetadataHos
               let app = AppDelegate.shared else { return false }
 
         let moved: Bool
-        if destinationId == Self.bonsplitMoveNewWorkspaceDestinationId {
+        if WhispererBridge.isEnabled, destinationId == "whisperer-left" || destinationId == "whisperer-right" {
+            moved = reorderSurface(panelId: panelId, by: destinationId == "whisperer-left" ? -1 : 1)
+        } else if destinationId == Self.bonsplitMoveNewWorkspaceDestinationId {
             moved = app.moveSurfaceToNewWorkspace(
                 panelId: panelId,
                 focus: true,
@@ -14941,6 +14956,9 @@ extension Workspace: BonsplitDelegate {
     }
 
     func splitTabBar(_ controller: BonsplitController, didReorderTabsInPane pane: PaneID, orderedTabIds: [TabID]) {
+        if WhispererBridge.isEnabled {
+            NotificationCenter.default.post(name: .whispererTabOrderChanged, object: self)
+        }
         cloudLayoutDidChange()
         // A remote tmux mirror tab reorder propagates to tmux window order.
         // Mirror transactions send their desired order explicitly. Their local

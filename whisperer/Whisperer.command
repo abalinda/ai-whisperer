@@ -3,6 +3,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 app="$HOME/Library/Developer/Xcode/DerivedData/cmux-whisperer/Build/Products/Debug/Whisperer cmux.app"
+if [[ -d "/Applications/Whisperer cmux.app" ]]; then
+  app="/Applications/Whisperer cmux.app"
+fi
 read_setting() {
   /usr/libexec/PlistBuddy -c "Print :$1" "$app/Contents/Info.plist" 2>/dev/null
 }

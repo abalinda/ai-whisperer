@@ -9,6 +9,7 @@ Expand a machine to see workspaces, then expand a workspace to see tabs. Open cm
 - Click a tab to focus it. Select a detached session to attach it. Other sessions in that project open as tabs in the same workspace.
 - Use **+** beside a machine to create a workspace. The cloud icon and titlebar menu offer the same destinations. Remote workspaces start a shell in a new tmux session. New Mac workspaces use a local shell.
 - Use **+** beside an open workspace for another terminal. Right-click for rename and close actions. Closing a tab leaves its tmux session running unless the shell exits or the tmux configuration ends it.
+- Drag a tab onto a sibling in the tree to reorder the tab strip, or use **Move Up** and **Move Down** in the row menu. In the tab strip, drag normally or right-click and choose **Move Tab** to reorder left or right. Tabs stay within their pane. Detached sessions have a separate saved order within a project. Drag open workspace headers within one machine to reorder them.
 - Search by machine, workspace, tab, project or agent. **Needs input** appears when a decision is pending. Clearing the filters restores your expanded groups.
 - The sidebar icon beside **whisperer_** switches to the original workspace list. Click **whisperer_** to return.
 
@@ -16,7 +17,7 @@ The tagged app disables the embedded browser and cmux Cloud. The default cmux in
 
 ## Terminal controls
 
-- Drag to select text, then use **⌘C** and **⌘V**. With mouse reporting on, Whisperer waits for movement before deciding between a local selection and a click in the terminal app. Hold **Option** to pass mouse gestures through to that app.
+- **⌘C**, **⌘X** and **⌘V** follow the standard cmux responder. Cut requires an editable field. If tmux or an agent captures the mouse, hold **Shift** while dragging to select terminal text. Plain copy keeps the original cmux line breaks. Use **Copy Link** for a wrapped sign-in link.
 - **⌘-click** a web link to open it in the Mac’s default browser. Right-click for **Open Link in Default Browser** or **Copy Link**. Whisperer can join a URL that a terminal app prints across full rows of the visible grid.
 - A remote sign-in may redirect to a port on the remote machine. If the Mac browser cannot reach that page and the terminal asks for a redirect URL, paste the full address from the browser into that prompt.
 
@@ -36,6 +37,6 @@ git submodule update --init --recursive --depth 1
 ./whisperer/build.sh
 ```
 
-The build script uses the matching installed 0.65.2 cmux-tui helper read-only. It uses the upstream pinned GhosttyKit download and skips the optional Zig CLI helper. The output has a separate app name, debug bundle identifier, socket and build directory. It uses the local backend setting, disables cloud dogfooding and keeps global CLI links unchanged. Double-click `whisperer/Whisperer.command` in Finder to open it. The script rebuilds only this tag and can stop a running copy of this tag. It does not launch the app. Use `./whisperer/build.sh --build-only` to verify compilation while leaving the running app in place.
+The build script uses the matching installed 0.65.2 cmux-tui helper read-only. It uses the upstream pinned GhosttyKit download and skips the optional Zig CLI helper. The output has a separate app name, debug bundle identifier, socket and build directory. It uses the local backend setting, disables cloud dogfooding and keeps global CLI links unchanged. Run `./whisperer/install.sh` after a normal build to install the tagged app in Applications. Later normal builds update that installation. The Finder launcher `whisperer/Whisperer.command` prefers the installed copy. Keep this checkout for the bridge. The script rebuilds only this tag and can stop a running copy of this tag. It does not launch the app. Use `./whisperer/build.sh --build-only` to verify compilation while leaving the running app in place.
 
 The checks exercise the bridge, the native sidebar with synthetic data, and the attachment command against a disposable tmux server. They also verify Swift syntax and Xcode file membership. Run the tagged app to test full window behavior.

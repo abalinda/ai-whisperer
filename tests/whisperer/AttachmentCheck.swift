@@ -29,6 +29,14 @@ struct AttachmentCheck {
             precondition(cmd.contains(target) && cmd.contains("tmux new-session -s shell-aaaaaaaa"))
             precondition(!cmd.contains(node == "boat" ? "test-box" : "bx_demo"))
         }
+        let offline = WhispererSnapshot.Machine(node: "boat", label: "Boat", online: false, updatedAt: 0, sessions: [])
+        let online = WhispererSnapshot.Machine(node: "boat", label: "Boat", online: true, updatedAt: 1, sessions: [])
+        let identity = "boat:8:%3:9000"
+        let recovered = WhispererBridge.restoreRow(identity, machines: [offline])!
+        precondition(WhispererAttach.command(for: recovered, configURL: config) == command("boat"))
+        precondition(WhispererBridge.restoreRow(identity, machines: [online]) == nil)
+        precondition(WhispererBridge.restoreRow("boat:8:%3;id:9000", machines: [offline]) == nil)
+        precondition(WhispererBridge.restoreRow("mac:8:%3:9000", machines: [offline]) == nil)
         for node in ["mac", "boat", "hetzner"] {
             let task = Process()
             task.executableURL = URL(fileURLWithPath: "/bin/sh")

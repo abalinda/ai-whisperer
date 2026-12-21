@@ -100,6 +100,16 @@ struct WhispererTab: Equatable {
     let selected: Bool
     var link: WhispererLink? = nil
     var localTTY: String? = nil
+    var paneKey: String? = nil
+
+    func currentSession(in sessions: [WhispererSession]) -> WhispererSession? {
+        if (link?.node ?? "mac") == "mac", let localTTY,
+           let live = sessions.first(where: { $0.node == "mac" && $0.clients?.contains(localTTY) == true }) {
+            return live
+        }
+        guard let link else { return nil }
+        return sessions.first { $0.node == link.node && (link.sessionID == $0.stableID || link.launchName == $0.session) }
+    }
 }
 
 struct WhispererTree {
@@ -118,6 +128,24 @@ struct WhispererTree {
         var title: String
         let workspaceID: UUID?
         var rows: [Leaf]
+        var canClose = true
+
+        func label(for leaf: Leaf) -> String {
+            guard let session = leaf.session, rows.contains(where: { $0.id != leaf.id && $0.title == leaf.title })
+            else { return leaf.title }
+            return "\(leaf.title) · \(session.id)"
+        }
+
+        func peers(of leaf: Leaf) -> [Leaf] {
+            rows.filter { ($0.tab == nil) == (leaf.tab == nil) && $0.tab?.paneKey == leaf.tab?.paneKey }
+        }
+
+        func moved(_ id: String, onto target: Leaf) -> [String]? {
+            var ids = peers(of: target).map(\.id)
+            guard let from = ids.firstIndex(of: id), let to = ids.firstIndex(of: target.id), from != to else { return nil }
+            ids.insert(ids.remove(at: from), at: to)
+            return ids
+        }
         var selected: Bool { rows.contains(where: \.selected) }
         var attention: Int { rows.filter(\.needsInput).count }
     }
@@ -133,15 +161,26 @@ struct WhispererTree {
     let machines: [Machine]
 
     static func distinctLabels(_ names: [String]) -> [String] {
-        var seen: [String: Int] = [:]
+        let reserved = Set(names)
+        var used = Set<String>()
+        var counts: [String: Int] = [:]
         return names.map { name in
-            seen[name, default: 0] += 1
-            let number = seen[name] ?? 1
-            return number == 1 ? name : "\(name) · \(number)"
+            if used.insert(name).inserted { return name }
+            var number = counts[name] ?? 1
+            var label: String
+            repeat {
+                number += 1
+                label = "\(name) · \(number)"
+            } while reserved.contains(label) || used.contains(label)
+            counts[name] = number
+            used.insert(label)
+            return label
         }
     }
 
-    init(snapshot: [WhispererSnapshot.Machine], tabs: [WhispererTab]) {
+    init(snapshot: [WhispererSnapshot.Machine], tabs: [WhispererTab], detachedOrder: [String] = []) {
+        var rank: [String: Int] = [:]
+        for (index, id) in detachedOrder.enumerated() { rank[id] = index }
         var nodes = ["mac"]
         for node in snapshot.map(\.node) + tabs.compactMap({ $0.link?.node }) where !nodes.contains(node) {
             nodes.append(node)
@@ -155,22 +194,19 @@ struct WhispererTree {
             var native: [UUID: Int] = [:]
             let localTabs = tabs.filter { ($0.link?.node ?? "mac") == node }
             for tab in localTabs {
-                let row = sessions.first { item in
-                    if let link = tab.link {
-                        return link.sessionID == item.stableID || link.launchName == item.session
-                    }
-                    guard node == "mac", let tty = tab.localTTY else { return false }
-                    return item.clients?.contains(tty) == true
-                }
+                let row = tab.currentSession(in: sessions)
                 if let row { used.insert(row.stableID) }
                 let index = native[tab.workspaceID] ?? groups.count
                 if index == groups.count {
-                    let project = localTabs.first { $0.workspaceID == tab.workspaceID && $0.link?.projectGroup != nil }?.link?.projectGroup
+                    let attached = localTabs.first { $0.workspaceID == tab.workspaceID && $0.link?.projectGroup != nil }
+                    let project = attached?.currentSession(in: sessions)?.groupKey ?? attached?.link?.projectGroup
                     let key = node + ":native:" + tab.stableWorkspaceID.uuidString
                     let id = project.flatMap { projects[$0] == nil ? $0 : nil } ?? key
                     if let project, id == project { projects[project] = index }
                     native[tab.workspaceID] = index
-                    groups.append(Group(id: id, node: node, title: tab.workspaceTitle, workspaceID: tab.workspaceID, rows: []))
+                    let shared = tabs.contains { $0.workspaceID == tab.workspaceID && ($0.link?.node ?? "mac") != node }
+                    groups.append(Group(id: id, node: node, title: tab.workspaceTitle,
+                                        workspaceID: tab.workspaceID, rows: [], canClose: !shared))
                 }
                 groups[index].rows.append(Leaf(tab: tab, session: row))
             }
@@ -183,7 +219,15 @@ struct WhispererTree {
                 groups[index].rows.append(Leaf(tab: nil, session: row))
             }
             let titles = Self.distinctLabels(groups.map(\.title))
-            for index in groups.indices { groups[index].title = titles[index] }
+            for index in groups.indices {
+                groups[index].title = titles[index]
+                if !rank.isEmpty {
+                    groups[index].rows.sort {
+                        if $0.tab != nil || $1.tab != nil { return $0.tab != nil && $1.tab == nil }
+                        return rank[$0.id, default: Int.max] < rank[$1.id, default: Int.max]
+                    }
+                }
+            }
             let label = node == "boat" ? "boat.dev" : host?.label ?? (node == "mac" ? "Mac" : "Hetzner")
             return Machine(id: node, label: label, online: host?.online ?? false, groups: groups)
         }
@@ -214,6 +258,8 @@ enum WhispererAction {
     case newTab(WhispererTree.Group)
     case focus(WhispererTab)
     case attach(WhispererSession, UUID?)
+    case reorder(WhispererTab, WhispererTab)
+    case moveWorkspace(UUID, UUID, Bool)
     case rename(UUID)
     case closeWorkspace(UUID)
     case closeTab(WhispererTab)

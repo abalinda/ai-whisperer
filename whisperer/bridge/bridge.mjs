@@ -29,7 +29,7 @@ export function machines(config = {}) {
 	return hosts
 }
 
-const clean = value => typeof value === 'string' ? value.replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, '').slice(0, 96) : ''
+const clean = value => typeof value === 'string' ? Array.from(value.replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, '')).slice(0, 96).join('').toWellFormed() : ''
 export function sanitize(node, rows) {
 	if (!Array.isArray(rows)) throw new Error('Invalid probe response')
 	const sessions = new Map()

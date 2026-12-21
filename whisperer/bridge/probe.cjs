@@ -41,10 +41,12 @@ function classify(id, command, created) {
 		if (/esc to (?:interrupt|cancel)/i.test(tail)) return ['codex', 'working']
 		return ['codex', /^\s*›/m.test(tail) ? 'done' : 'running']
 	}
-	const agy = hook(id, '.agy', created)
+	// Hook files outlive the foreground process when a shell reuses a pane.
+	const claude = /^(?:claude(?:$|[-.])|\d+\.\d+)/.test(command)
+	const agy = claude ? undefined : hook(id, '.agy', created)
 	const gemini = /^(agy|antigravity)$/i.test(command) || !!agy
 	const event = hook(id, gemini ? '.agy-hook' : '', created)
-	const harness = gemini ? 'agy' : event || /^(claude|\d+\.\d+)/.test(command) ? 'claude' : 'shell'
+	const harness = gemini ? 'agy' : event || claude ? 'claude' : 'shell'
 	if (agy?.confirm || ['reviewing', 'authenticating', 'error'].includes(agy?.agent)) return [harness, 'needs-you']
 	if (['working', 'tool_use', 'initializing'].includes(agy?.agent)) return [harness, 'working']
 	if (agy?.agent === 'idle' || event?.idle || ['Stop', 'SessionStart'].includes(event?.event)) return [harness, 'done']
