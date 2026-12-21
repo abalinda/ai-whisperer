@@ -24,30 +24,12 @@ extension GhosttyNSView {
     /// the other way without changing the setting, or asks for the URL itself
     /// rather than a page.
     ///
-    /// The target comes from the hover indicator, which is the link ghostty
-    /// says the pointer is on. For an OSC 8 hyperlink that is the destination
-    /// and not the visible text, so what opens is what a click would have
-    /// opened. There is no fallback to the word under the pointer: the
-    /// right-click press has already replaced the selection with that word, and
-    /// offering to open ordinary prose because it happened to contain a dot is
-    /// worse than offering nothing.
-    ///
-    /// That has a cost worth stating plainly. Ghostty only reports a hovered
-    /// link while the link modifier is held, so these items appear on
-    /// Cmd-right-click and not on a bare right-click. It is the same gesture
-    /// that makes the link clickable in the first place, but it is a gesture,
-    /// and a menu that reads the link under the pointer without one needs a
-    /// hit-test cmux cannot ask ghostty for yet.
-    ///
-    /// - Parameters:
-    ///   - menu: The context menu being built.
-    ///   - pointerLocation: The right-click point in view coordinates, or `nil`
-    ///     when the menu was opened from pane chrome outside the terminal
-    ///     viewport. `nil` adds nothing: no pointer, no link under it. The
-    ///     point itself is not used; ghostty already resolved the link under
-    ///     it, and this mirrors ``addRevealInFinderMenuItem(to:surface:pointerLocation:)``.
+    /// Ghostty reports hovered links only with the link modifier held.
+    /// Whisperer also resolves visible HTTP links at the clicked cell so
+    /// a bare right-click works in mouse-reporting terminal applications.
+    /// A menu opened from pane chrome has no terminal pointer location.
     func addLinkContextMenuItems(to menu: NSMenu, pointerLocation: NSPoint?) {
-        guard pointerLocation != nil, let terminalSurface else { return }
+        guard let pointerLocation, let terminalSurface else { return }
 
         let workspace = terminalSurface.owningWorkspace()
         let cwd = workspace.flatMap {
@@ -68,7 +50,7 @@ extension GhosttyNSView {
             embeddedBrowserIsAvailable: BrowserAvailabilitySettings.isEnabled()
         )
         guard let offer = policy.offer(
-            forCandidate: terminalSurface.hostedView.linkHoverIndicatorView.url,
+            forCandidate: whispererLink(at: pointerLocation) ?? terminalSurface.hostedView.linkHoverIndicatorView.url,
             fileResolution: fileResolution
         ) else {
             return
@@ -126,7 +108,7 @@ extension GhosttyNSView {
         // URL and not `NSWorkspace.open`, so the remote-file guard, the
         // cloud-terminal URL rewrite and the embedded browser's own fallbacks
         // all apply here exactly as they do to a click.
-        _ = TerminalLinkOpenCoordinator().open(
+        _ = TerminalLinkOpenCoordinator(recordsDiagnostics: !WhispererBridge.isEnabled).open(
             TerminalLinkOpenRequest(
                 rawValue: payload.rawValue,
                 sourceWorkspaceId: tabId,

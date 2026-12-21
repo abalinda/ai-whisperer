@@ -3701,7 +3701,15 @@ class GhosttyApp {
                     return true
                 }
                 surfaceView.recordCommandClickReleaseRuntimeOutcome(.openURL)
-                return TerminalLinkOpenCoordinator().open(request)
+                if isTerminalLink, let link = surfaceView.whispererClickedLink,
+                   !urlString.isEmpty, link.hasPrefix(urlString) {
+                    return TerminalLinkOpenCoordinator(recordsDiagnostics: false).open(TerminalLinkOpenRequest(
+                        rawValue: link, sourceWorkspaceId: request.sourceWorkspaceId,
+                        sourcePanelId: request.sourcePanelId, workingDirectory: request.workingDirectory,
+                        destination: .systemBrowser
+                    ))
+                }
+                return TerminalLinkOpenCoordinator(recordsDiagnostics: !WhispererBridge.isEnabled).open(request)
             }
         default:
             GhosttyHostAction.reportUnhandled(action.tag)
@@ -3973,6 +3981,9 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
     private var commandClickReleaseRuntimeOutcome: TerminalCommandClickReleaseRouter.RuntimeOutcome?
     private var commandClickReleaseCanOpenURL = false
     private var terminalPointerGesture = TerminalPointerGestureState()
+    private var whispererPress: NSPoint?
+    private var whispererSelecting = false
+    fileprivate var whispererClickedLink: String?
     var codexActionCommandHovering = false
     private var pressedCodexActionCommand: CodexActionCommand?
     var codexActionCacheSurfaceID: UUID?
@@ -4954,7 +4965,11 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
         _ session: GhosttyMouseSessionLedger.Session
     ) -> Bool {
         let finished = ghosttyMouseSessionLedger.finish(session)
-        if finished, session.button == .left { terminalPointerGesture.cancel() }
+        if finished, session.button == .left {
+            whispererPress = nil
+            whispererSelecting = false
+            terminalPointerGesture.cancel()
+        }
         removeMouseUpEventMonitorIfUnused()
         if session.button == .right {
             removeContextMenuEndObserver()
@@ -4963,6 +4978,8 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
     }
 
     private func resetGhosttyMouseButtonTracking() {
+        whispererPress = nil
+        whispererSelecting = false
         terminalPointerGesture.cancel()
         commandClickReleaseCanOpenURL = false
         ghosttyMouseSessionLedger.invalidate()
@@ -6289,13 +6306,16 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
             hardWrapReflow: TerminalCatalogSection().reflowHardWrapOnCopy.value(in: .standard),
             terminalColumns: Int(ghostty_surface_size(surface).columns)
         )
-        return copy.joiningSoftWraps(
+        let joined = copy.joiningSoftWraps(
             in: text,
             wrapFlags: ghosttySelectionRowWrapFlags(
                 surface: surface,
                 matchingLineCount: copy.physicalLineCount(in: text)
             )
         )
+        return WhispererBridge.isEnabled
+            ? WhispererTerminal.copiedText(joined, columns: copy.terminalColumns)
+            : joined
     }
 
     /// Joins soft-wrapped rows in the plain-text representations.
@@ -7167,6 +7187,21 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
             increments: ["probePerformKeyEquivalentCount": 1]
         )
 #endif
+
+        // Send the standard shortcuts through the same actions as the native
+        // menu, including paste confirmation and clipboard input sequencing.
+        if WhispererBridge.isEnabled, flags == [.command], keySequence.isEmpty, keyTables.isEmpty {
+            if Self.isStandardCopyMenuKeyEquivalent(event), hasCopyableTerminalSelection(surface: surface) {
+                copy(nil)
+                return true
+            }
+            let key = KeyboardLayout.character(forKeyCode: event.keyCode, modifierFlags: flags)
+                ?? event.charactersIgnoringModifiers?.lowercased()
+            if key == "v" {
+                paste(nil)
+                return true
+            }
+        }
 
         // Check if this event matches a Ghostty keybinding.
         let bindingFlags = ghosttyBindingFlags(for: event, surface: surface)
@@ -8117,6 +8152,8 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
             to: currentGhosttyMouseSurfaceIdentity
         )
         if didChange {
+            whispererPress = nil
+            whispererSelecting = false
             cancelDeferredGhosttyMouseRepair()
             removeMouseUpEventMonitorIfUnused()
         }
@@ -8231,6 +8268,11 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
                 for: session.button,
                 on: surfaceIdentity
             ) == session else { continue }
+            if session.button == .left, whispererPress != nil {
+                // No press reached Ghostty, so a cancelled click needs no release.
+                _ = finishGhosttyMouseSession(session)
+                continue
+            }
             if suppressSideEffects {
                 _ = sendSyntheticGhosttyMouseRelease(
                     validatedSurface,
@@ -8584,6 +8626,15 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
             pressPointY: eventPoint.y
         )
         trackMousePointIfUsable(eventPoint)
+        // Wait until we can distinguish a normal TUI click from a local
+        // selection. Never deliver half a mouse gesture to the application.
+        if WhispererBridge.isEnabled, event.clickCount == 1,
+           pressFlags.isDisjoint(with: [.command, .control, .shift, .option]),
+           ghostty_surface_mouse_captured(surface) {
+            whispererPress = mouseState.surfacePoint
+            _ = markGhosttyMouseButtonPressed(.left)
+            return
+        }
         // Only update mouse position on the first click to prevent unwanted cursor
         // movement during double-click selection (issue #1698)
         if event.clickCount == 1 {
@@ -8605,6 +8656,21 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
         completePendingLeftMouseRelease(with: event)
     }
 
+    private func forwardTerminalDrag(surface: ghostty_surface_t, state: RememberedGhosttyMouseState) {
+        if let press = whispererPress {
+            guard terminalPointerGesture.isDrag else { return }
+            whispererPress = nil
+            whispererSelecting = true
+            // Shift bypasses mouse reporting. Clear an old selection so
+            // Ghostty starts here instead of extending the previous range.
+            _ = ghostty_surface_clear_selection(surface)
+            ghostty_surface_mouse_pos(surface, press.x, press.y, GHOSTTY_MODS_SHIFT)
+            _ = sendGhosttyMouseButton(surface, state: GHOSTTY_MOUSE_PRESS, button: GHOSTTY_MOUSE_LEFT, mods: GHOSTTY_MODS_SHIFT)
+        }
+        ghostty_surface_mouse_pos(surface, state.surfacePoint.x, state.surfacePoint.y,
+                                  whispererSelecting ? GHOSTTY_MODS_SHIFT : state.mods)
+    }
+
     @discardableResult
     func forwardPendingLeftMouseDrag(with event: NSEvent) -> Bool {
         if routeInputDuringClipboardRead(event) { return true }
@@ -8622,7 +8688,7 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
             terminalPointerGesture.markDragged(atX: eventPoint.x, y: eventPoint.y)
         }
         trackMousePointIfUsable(eventPoint)
-        ghostty_surface_mouse_pos(surface, mouseState.surfacePoint.x, mouseState.surfacePoint.y, mouseState.mods)
+        forwardTerminalDrag(surface: surface, state: mouseState)
         return true
     }
 
@@ -8648,6 +8714,16 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
             windowNumber: event.windowNumber,
             timestamp: event.timestamp
         )
+        let deferredClick = whispererPress
+        if let press = deferredClick {
+            guard completion != nil, bounds.contains(point), desiredFocus else {
+                _ = finishGhosttyMouseSession(pendingSession)
+                return true
+            }
+            whispererPress = nil
+            ghostty_surface_mouse_pos(surface, press.x, press.y, GHOSTTY_MODS_NONE)
+            _ = sendGhosttyMouseButton(surface, state: GHOSTTY_MOUSE_PRESS, button: GHOSTTY_MOUSE_LEFT, mods: GHOSTTY_MODS_NONE)
+        }
         let releaseFlags = completion.map {
             NSEvent.ModifierFlags(rawValue: $0.modifierFlagsRawValue)
         } ?? []
@@ -8681,7 +8757,7 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
             surface: surface,
             at: point,
             modifierFlags: releaseFlags,
-            mouseMods: mouseState.mods,
+            mouseMods: whispererSelecting ? GHOSTTY_MODS_SHIFT : (deferredClick == nil ? mouseState.mods : GHOSTTY_MODS_NONE),
             linkActivationAuthorized: linkActivationAuthorized
         )
         _ = finishGhosttyMouseSession(pendingSession)
@@ -8735,6 +8811,10 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
         runtimeOutcome: TerminalCommandClickReleaseRouter.RuntimeOutcome,
         resolution: WordPathResolution?
     ) {
+        // Ghostty calls back while holding its terminal lock. Read the
+        // viewport before dispatch, never from the OPEN_URL callback.
+        whispererClickedLink = linkActivationAuthorized ? whispererLink(at: point) : nil
+        defer { whispererClickedLink = nil }
         beginCommandClickReleaseRouting(linkActivationAuthorized: linkActivationAuthorized)
         let consumed = sendGhosttyMouseButton(
             surface,
@@ -8743,6 +8823,13 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
             mods: mouseMods
         )
         let runtimeOutcome = finishCommandClickReleaseRouting(ghosttyConsumed: consumed)
+        if runtimeOutcome != .openURL, let link = whispererClickedLink, let terminalSurface {
+            TerminalLinkOpenCoordinator(recordsDiagnostics: false).open(TerminalLinkOpenRequest(
+                rawValue: link, sourceWorkspaceId: tabId, sourcePanelId: terminalSurface.id,
+                workingDirectory: nil, destination: .systemBrowser
+            ))
+            return (true, .openURL, nil)
+        }
         let resolution = linkActivationAuthorized ? handleCommandClickRelease(
             at: point,
             modifierFlags: modifierFlags,
@@ -9485,6 +9572,28 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
     }
 #endif
 
+    func whispererLink(at point: NSPoint) -> String? {
+        var grid = ghostty_surface_grid_metrics_s()
+        guard WhispererBridge.isEnabled, let surface, bounds.contains(point),
+              ghostty_surface_grid_metrics(surface, &grid),
+              grid.cell_width > 0, grid.cell_height > 0 else { return nil }
+        let columns = Int(grid.columns)
+        let rows = Int(grid.rows)
+        let x = Int(floor((point.x - grid.padding_left) / grid.cell_width))
+        let y = Int(floor((bounds.height - point.y - grid.padding_top) / grid.cell_height))
+        return WhispererTerminal.link(row: y, column: x, columns: columns, rows: rows) { row in
+            let first = ghostty_point_s(tag: GHOSTTY_POINT_VIEWPORT, coord: GHOSTTY_POINT_COORD_EXACT, x: 0, y: UInt32(row))
+            var last = first
+            last.x = UInt32(columns - 1)
+            let range = ghostty_selection_s(top_left: first, bottom_right: last, rectangle: false)
+            var text = ghostty_text_s()
+            guard ghostty_surface_read_text(surface, range, &text) else { return "" }
+            defer { ghostty_surface_free_text(surface, &text) }
+            guard let pointer = text.text, text.text_len > 0 else { return "" }
+            return String(decoding: Data(bytes: pointer, count: Int(text.text_len)), as: UTF8.self)
+        }
+    }
+
     override func rightMouseDown(with event: NSEvent) {
         if routeInputDuringClipboardRead(event) { return }
         reconcileGhosttyMouseButtons(
@@ -9493,6 +9602,12 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
         )
         focusFromPointerDown()
         guard let surface = surface else { return }
+        if WhispererBridge.isEnabled, !event.modifierFlags.contains(.option) {
+            if let menu = menu(for: event) {
+                NSMenu.popUpContextMenu(menu, with: event, for: self)
+            }
+            return
+        }
         if !ghostty_surface_mouse_captured(surface) {
             super.rightMouseDown(with: event)
             return
@@ -9599,7 +9714,8 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
     }
 
     override func menu(for event: NSEvent) -> NSMenu? {
-        makeContextMenu(for: event, sendsTerminalPointerEvent: true)
+        let local = WhispererBridge.isEnabled && !event.modifierFlags.contains(.option)
+        return makeContextMenu(for: event, sendsTerminalPointerEvent: !local, localClick: local)
     }
 
     /// Builds the terminal's cmux context menu for pane chrome outside the
@@ -9610,7 +9726,8 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
 
     private func makeContextMenu(
         for event: NSEvent,
-        sendsTerminalPointerEvent: Bool
+        sendsTerminalPointerEvent: Bool,
+        localClick: Bool = false
     ) -> NSMenu? {
         removeContextMenuEndObserver()
         guard let initialSurface = surface else { return nil }
@@ -9650,7 +9767,7 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
         // pointer is on outranks what the pane can do.
         addLinkContextMenuItems(
             to: menu,
-            pointerLocation: sendsTerminalPointerEvent ? convert(event.locationInWindow, from: nil) : nil
+            pointerLocation: (sendsTerminalPointerEvent || localClick) ? convert(event.locationInWindow, from: nil) : nil
         )
         if onTriggerFlash != nil {
             let flashItem = menu.addItem(
@@ -9916,7 +10033,7 @@ class GhosttyNSView: NSView, NSUserInterfaceValidations {
         // Forward the raw drag coordinates, including out-of-bounds positions.
         // Selection auto-scroll depends on libghostty observing the pointer leave
         // the viewport rather than a cached in-bounds hover point.
-        ghostty_surface_mouse_pos(surface, mouseState.surfacePoint.x, mouseState.surfacePoint.y, mouseState.mods)
+        forwardTerminalDrag(surface: surface, state: mouseState)
     }
 
     override func rightMouseDragged(with event: NSEvent) {

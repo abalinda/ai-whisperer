@@ -4320,6 +4320,7 @@
 		DEEEACEF14C6664AB7DB5811 /* WhispererBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 74EB245968B3F96E754194DF /* WhispererBridge.swift */; };
 		F00296B00251662ADC372DA9 /* WhispererSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5D023EB2263DE347C93C81B9 /* WhispererSession.swift */; };
 		69A87CE2C99A32CE39B8CCC2 /* WhispererSidebar.swift in Sources */ = {isa = PBXBuildFile; fileRef = DADE0EEDD0AB39E47729CA97 /* WhispererSidebar.swift */; };
+		F593A1CCDF5C8D1089EC2428 /* WhispererTerminal.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1F79BA8F60A196523840CBB5 /* WhispererTerminal.swift */; };
 		98BC8C37051322588AFEBD51 /* WhispererWorkspace.swift in Sources */ = {isa = PBXBuildFile; fileRef = 89899E61E7A8488C2B63FD01 /* WhispererWorkspace.swift */; };
 		A500120C /* WindowAccessor.swift in Sources */ = {isa = PBXBuildFile; fileRef = A5001222 /* WindowAccessor.swift */; };
 		063BC42CEE257D6213A2E30C /* WindowAndDragTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BEE83F8394D90ACACD8E19DD /* WindowAndDragTests.swift */; };
@@ -8870,6 +8871,7 @@
 		74EB245968B3F96E754194DF /* WhispererBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Whisperer/WhispererBridge.swift; sourceTree = "<group>"; };
 		5D023EB2263DE347C93C81B9 /* WhispererSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Whisperer/WhispererSession.swift; sourceTree = "<group>"; };
 		DADE0EEDD0AB39E47729CA97 /* WhispererSidebar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Whisperer/WhispererSidebar.swift; sourceTree = "<group>"; };
+		1F79BA8F60A196523840CBB5 /* WhispererTerminal.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Whisperer/WhispererTerminal.swift; sourceTree = "<group>"; };
 		89899E61E7A8488C2B63FD01 /* WhispererWorkspace.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Whisperer/WhispererWorkspace.swift; sourceTree = "<group>"; };
 		A5001222 /* WindowAccessor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WindowAccessor.swift; sourceTree = "<group>"; };
 		BEE83F8394D90ACACD8E19DD /* WindowAndDragTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WindowAndDragTests.swift; sourceTree = "<group>"; };
@@ -12351,6 +12353,7 @@
 				5D023EB2263DE347C93C81B9 /* WhispererSession.swift */,
 				DADE0EEDD0AB39E47729CA97 /* WhispererSidebar.swift */,
 				89899E61E7A8488C2B63FD01 /* WhispererWorkspace.swift */,
+				1F79BA8F60A196523840CBB5 /* WhispererTerminal.swift */,
 			);
 			path = Sources;
 			sourceTree = "<group>";
@@ -17240,6 +17243,7 @@
 				DEEEACEF14C6664AB7DB5811 /* WhispererBridge.swift in Sources */,
 				F00296B00251662ADC372DA9 /* WhispererSession.swift in Sources */,
 				69A87CE2C99A32CE39B8CCC2 /* WhispererSidebar.swift in Sources */,
+				F593A1CCDF5C8D1089EC2428 /* WhispererTerminal.swift in Sources */,
 				98BC8C37051322588AFEBD51 /* WhispererWorkspace.swift in Sources */,
 				A500120C /* WindowAccessor.swift in Sources */,
 				9065A0020000000000000001 /* WindowAppKitCapture.swift in Sources */,

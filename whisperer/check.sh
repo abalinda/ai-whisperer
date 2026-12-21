@@ -7,6 +7,7 @@ sdk=/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk
 if [[ ! -d "$sdk" ]]; then sdk="$(xcrun --sdk macosx --show-sdk-path)"; fi
 compile=(swiftc -swift-version 6 -sdk "$sdk" Sources/Whisperer/WhispererSession.swift)
 node --test whisperer/bridge/bridge.test.mjs
+bash tests/whisperer/terminal.sh
 "${compile[@]}" tests/whisperer/SidebarCheck.swift -o "$out/sidebar"
 "$out/sidebar"
 "${compile[@]}" Sources/Whisperer/Whisperer{Attach,Bridge}.swift tests/whisperer/AttachmentCheck.swift -o "$out/attach"

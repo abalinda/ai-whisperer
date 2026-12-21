@@ -12,7 +12,13 @@ Expand a machine to see workspaces, then expand a workspace to see tabs. Open cm
 - Search by machine, workspace, tab, project or agent. **Needs input** appears when a decision is pending. Clearing the filters restores your expanded groups.
 - The sidebar icon beside **whisperer_** switches to the original workspace list. Click **whisperer_** to return.
 
-The tagged app disables the embedded browser and cmux Cloud. Use your default browser for links. The default cmux installation keeps its own settings.
+The tagged app disables the embedded browser and cmux Cloud. The default cmux installation keeps its own settings.
+
+## Terminal controls
+
+- Drag to select text, then use **⌘C** and **⌘V**. With mouse reporting on, Whisperer waits for movement before deciding between a local selection and a click in the terminal app. Hold **Option** to pass mouse gestures through to that app.
+- **⌘-click** a web link to open it in the Mac’s default browser. Right-click for **Open Link in Default Browser** or **Copy Link**. Whisperer can join a URL that a terminal app prints across full rows of the visible grid.
+- A remote sign-in may redirect to a port on the remote machine. If the Mac browser cannot reach that page and the terminal asks for a redirect URL, paste the full address from the browser into that prompt.
 
 Whisperer remembers a tmux pane identity for each attached tab. When cmux restores a tab, the app looks for that identity in the last snapshot. The attachment command verifies the server PID, session creation time and pane number on the destination. It never asks tmux to detach another client.
 
