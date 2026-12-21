@@ -5054,6 +5054,8 @@ enum AppIconSettings {
     }
 
     static func applyIcon(_ mode: AppIconMode, environment: Environment? = nil) {
+        // Keep the tagged app's bundle icon in both appearance modes.
+        guard !WhispererBridge.isEnabled else { return }
         let environment = environment ?? liveEnvironmentProvider()
         // Tahoe can crash or wedge when app icon work runs during App.init(),
         // so leave settings replay to update defaults only and let AppDelegate

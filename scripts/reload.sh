@@ -2138,6 +2138,14 @@ else
   "$PWD/scripts/install-cmux-tui-client.sh" "${cmux_tui_install_args[@]}"
 fi
 "$PWD/scripts/install-coderouter-client.sh" "$APP_PATH"
+if [[ "$BUNDLE_ID" == "com.cmuxterm.app.debug.whisperer" ]]; then
+  # The upstream Dock plug-in replaces the bundle icon on appearance changes.
+  plist="$APP_PATH/Contents/Info.plist"
+  cp "$PWD/whisperer/Whisperer.icns" "$APP_PATH/Contents/Resources/Whisperer.icns"
+  plutil -replace CFBundleIconFile -string Whisperer "$plist"
+  plutil -remove CFBundleIconName "$plist"
+  plutil -remove NSDockTilePlugIn "$plist"
+fi
 if command -v xattr >/dev/null 2>&1; then
   xattr -cr "$APP_PATH" || true
 fi
