@@ -20,6 +20,6 @@ git submodule update --init --recursive --depth 1
 ./whisperer/build.sh
 ```
 
-The build script uses the matching installed 0.65.2 cmux-tui helper read-only. It uses the upstream pinned GhosttyKit download and skips the optional Zig CLI helper. The output has a separate app name, debug bundle identifier, socket and build directory. It uses the local backend setting, disables cloud dogfooding and keeps global CLI links unchanged. The script rebuilds only this tag and can stop a running copy of this tag. It does not launch the app.
+The build script uses the matching installed 0.65.2 cmux-tui helper read-only. It uses the upstream pinned GhosttyKit download and skips the optional Zig CLI helper. The output has a separate app name, debug bundle identifier, socket and build directory. It uses the local backend setting, disables cloud dogfooding and keeps global CLI links unchanged. Double-click `whisperer/Whisperer.command` in Finder to open it. The script rebuilds only this tag and can stop a running copy of this tag. It does not launch the app.
 
 The checks exercise the bridge, the native sidebar with synthetic data, and the attachment command against a disposable tmux server. They also verify Swift syntax and Xcode file membership. Run the tagged app to test full window behavior.
