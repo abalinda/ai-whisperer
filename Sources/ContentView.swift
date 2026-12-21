@@ -11396,6 +11396,7 @@ struct VerticalTabsSidebar: View, Equatable {
     )
     @State private var keyboardShortcutSettingsObserver = KeyboardShortcutSettingsObserver.shared
     @State var dragState = SidebarDragState()
+    @State private var showsWhisperer = WhispererBridge.isEnabled
     // Bonsplit tab drags arrive through AppKit pasteboard callbacks, not
     // `SidebarDragState`, so they need a separate transient collection flag.
     @State private var isBonsplitWorkspaceDropTargetCollectionActive = false
@@ -11974,10 +11975,37 @@ struct VerticalTabsSidebar: View, Equatable {
         )
         let _ = SidebarProfilingSignposts.end(signpost)
         ZStack(alignment: .bottomLeading) {
-            if CmuxExtensionSidebarSelection.resolvesToDefaultSidebar(effectiveProviderId: effectiveExtensionSidebarProviderId) {
-                workspaceScrollArea(renderContext: renderContext)
+            if showsWhisperer {
+                WhispererSidebar(
+                    onOpen: { tabManager.openWhispererSession($0) },
+                    onClose: { showsWhisperer = false }
+                )
+                .padding(.top, SidebarWorkspaceScrollInsets.workspaceList.top)
+                .padding(.bottom, SidebarWorkspaceScrollInsets.workspaceList.bottom)
+                .onAppear { WhispererBridge.shared.startIfNeeded() }
             } else {
-                extensionSidebarScrollArea(renderContext: renderContext)
+                VStack(spacing: 0) {
+                    if WhispererBridge.isEnabled {
+                        Button { showsWhisperer = true } label: {
+                            HStack {
+                                Image(systemName: "terminal")
+                                Text(verbatim: "whisperer_").font(.system(.headline, design: .monospaced))
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.top, SidebarWorkspaceScrollInsets.workspaceList.top)
+                    }
+                    if CmuxExtensionSidebarSelection.resolvesToDefaultSidebar(effectiveProviderId: effectiveExtensionSidebarProviderId) {
+                        workspaceScrollArea(renderContext: renderContext)
+                    } else {
+                        extensionSidebarScrollArea(renderContext: renderContext)
+                    }
+                }
             }
             if isPresented {
                 SidebarFooter(

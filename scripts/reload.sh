@@ -1425,6 +1425,10 @@ if [[ -n "$TAG" ]]; then
   fi
   TAG_ID="$(sanitize_bundle "$TAG")"
   TAG_SLUG="$(sanitize_path "$TAG")"
+  TAG_SOCKET_MODE="allowAll"
+  if [[ "$TAG_SLUG" == "whisperer" ]]; then
+    TAG_SOCKET_MODE="cmuxOnly"
+  fi
   # Serialize the complete reload, including cleanup and log publication.
   # Xcode's database lock alone is too late: a losing reload's cleanup can
   # delete the active build's generated app before it finishes signing.
@@ -2016,7 +2020,7 @@ if [[ -n "$TAG" && "$APP_NAME" != "$SEARCH_APP_NAME" ]]; then
       /usr/libexec/PlistBuddy -c "Add :CMUXCloudDogfoodEnabled bool ${CMUX_DEV_CLOUD_ENABLED:-1}" "$INFO_PLIST"
       set_plist_env "$INFO_PLIST" CMUX_AUTH_CALLBACK_SCHEME "$CMUX_AUTH_CALLBACK_SCHEME_VALUE"
       set_plist_env "$INFO_PLIST" CMUX_SOCKET_ENABLE "1"
-      set_plist_env "$INFO_PLIST" CMUX_SOCKET_MODE "allowAll"
+      set_plist_env "$INFO_PLIST" CMUX_SOCKET_MODE "$TAG_SOCKET_MODE"
       set_plist_env "$INFO_PLIST" CMUX_REMOTE_DAEMON_ALLOW_LOCAL_BUILD "1"
       set_plist_env "$INFO_PLIST" CMUXTERM_REPO_ROOT "$PWD"
       BUNDLED_APP_PATH="$TAG_APP_FINAL_PATH"
@@ -2294,7 +2298,7 @@ if [[ "$LAUNCH" -eq 1 ]]; then
     CMUX_BUNDLE_ID="$BUNDLE_ID"
     CMUX_AUTH_CALLBACK_SCHEME="$LAUNCH_AUTH_CALLBACK_SCHEME"
     CMUX_SOCKET_ENABLE=1
-    CMUX_SOCKET_MODE=allowAll
+    CMUX_SOCKET_MODE="${TAG_SOCKET_MODE:-allowAll}"
     CMUX_DEBUG_LOG="$CMUX_DEBUG_LOG"
     CMUX_REMOTE_DAEMON_ALLOW_LOCAL_BUILD=1
     CMUXTERM_REPO_ROOT="$PWD"

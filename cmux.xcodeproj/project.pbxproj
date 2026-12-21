@@ -4316,6 +4316,11 @@
 		C7B206ECEE3E020A96259AFF /* WebKitBrowserReplDriver.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9F63189EE1BF0052D9BDC241 /* WebKitBrowserReplDriver.swift */; };
 		A10020000000000000000019 /* WebSurfaceSelectionEvaluationOwner.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1002000000000000000001A /* WebSurfaceSelectionEvaluationOwner.swift */; };
 		A10020000000000000000011 /* WebSurfaceSelectionReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10020000000000000000012 /* WebSurfaceSelectionReader.swift */; };
+		BB24C69D069AE786FFD7947D /* WhispererAttach.swift in Sources */ = {isa = PBXBuildFile; fileRef = 261C568E181C01F0FCF25571 /* WhispererAttach.swift */; };
+		DEEEACEF14C6664AB7DB5811 /* WhispererBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 74EB245968B3F96E754194DF /* WhispererBridge.swift */; };
+		F00296B00251662ADC372DA9 /* WhispererSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5D023EB2263DE347C93C81B9 /* WhispererSession.swift */; };
+		69A87CE2C99A32CE39B8CCC2 /* WhispererSidebar.swift in Sources */ = {isa = PBXBuildFile; fileRef = DADE0EEDD0AB39E47729CA97 /* WhispererSidebar.swift */; };
+		98BC8C37051322588AFEBD51 /* WhispererWorkspace.swift in Sources */ = {isa = PBXBuildFile; fileRef = 89899E61E7A8488C2B63FD01 /* WhispererWorkspace.swift */; };
 		A500120C /* WindowAccessor.swift in Sources */ = {isa = PBXBuildFile; fileRef = A5001222 /* WindowAccessor.swift */; };
 		063BC42CEE257D6213A2E30C /* WindowAndDragTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BEE83F8394D90ACACD8E19DD /* WindowAndDragTests.swift */; };
 		A59170000000000000000001 /* WindowAppearanceSnapshotPaneBackgroundTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A59170000000000000000002 /* WindowAppearanceSnapshotPaneBackgroundTests.swift */; };
@@ -8861,6 +8866,11 @@
 		9F63189EE1BF0052D9BDC241 /* WebKitBrowserReplDriver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Panels/BrowserRepl/WebKitBrowserReplDriver.swift; sourceTree = "<group>"; };
 		A1002000000000000000001A /* WebSurfaceSelectionEvaluationOwner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Panels/WebSurfaceSelectionEvaluationOwner.swift; sourceTree = "<group>"; };
 		A10020000000000000000012 /* WebSurfaceSelectionReader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Panels/WebSurfaceSelectionReader.swift; sourceTree = "<group>"; };
+		261C568E181C01F0FCF25571 /* WhispererAttach.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Whisperer/WhispererAttach.swift; sourceTree = "<group>"; };
+		74EB245968B3F96E754194DF /* WhispererBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Whisperer/WhispererBridge.swift; sourceTree = "<group>"; };
+		5D023EB2263DE347C93C81B9 /* WhispererSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Whisperer/WhispererSession.swift; sourceTree = "<group>"; };
+		DADE0EEDD0AB39E47729CA97 /* WhispererSidebar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Whisperer/WhispererSidebar.swift; sourceTree = "<group>"; };
+		89899E61E7A8488C2B63FD01 /* WhispererWorkspace.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Whisperer/WhispererWorkspace.swift; sourceTree = "<group>"; };
 		A5001222 /* WindowAccessor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WindowAccessor.swift; sourceTree = "<group>"; };
 		BEE83F8394D90ACACD8E19DD /* WindowAndDragTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WindowAndDragTests.swift; sourceTree = "<group>"; };
 		A59170000000000000000002 /* WindowAppearanceSnapshotPaneBackgroundTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WindowAppearanceSnapshotPaneBackgroundTests.swift; sourceTree = "<group>"; };
@@ -12336,6 +12346,11 @@
 				6E0312C285F7C7C82024BF62 /* UpgradePromptImpression.swift */,
 				899EDFB4688088904AEC67B4 /* RightSidebarMode+ProductFeature.swift */,
 				34F76A7191862A9BFADE3869 /* PostHogContextCalls.swift */,
+				261C568E181C01F0FCF25571 /* WhispererAttach.swift */,
+				74EB245968B3F96E754194DF /* WhispererBridge.swift */,
+				5D023EB2263DE347C93C81B9 /* WhispererSession.swift */,
+				DADE0EEDD0AB39E47729CA97 /* WhispererSidebar.swift */,
+				89899E61E7A8488C2B63FD01 /* WhispererWorkspace.swift */,
 			);
 			path = Sources;
 			sourceTree = "<group>";
@@ -17221,6 +17236,11 @@
 				C7B206ECEE3E020A96259AFF /* WebKitBrowserReplDriver.swift in Sources */,
 				A10020000000000000000019 /* WebSurfaceSelectionEvaluationOwner.swift in Sources */,
 				A10020000000000000000011 /* WebSurfaceSelectionReader.swift in Sources */,
+				BB24C69D069AE786FFD7947D /* WhispererAttach.swift in Sources */,
+				DEEEACEF14C6664AB7DB5811 /* WhispererBridge.swift in Sources */,
+				F00296B00251662ADC372DA9 /* WhispererSession.swift in Sources */,
+				69A87CE2C99A32CE39B8CCC2 /* WhispererSidebar.swift in Sources */,
+				98BC8C37051322588AFEBD51 /* WhispererWorkspace.swift in Sources */,
 				A500120C /* WindowAccessor.swift in Sources */,
 				9065A0020000000000000001 /* WindowAppKitCapture.swift in Sources */,
 				A5001900A1B2C3D4E5F60718 /* WindowBackgroundComposition.swift in Sources */,
