@@ -803,7 +803,10 @@ function route() {
 		S.pane = null
 	}
 	if (S.view !== 'pane') workspace.suspend()
-	if (S.view !== prevView || S.pane !== prevPane) leaveVoiceRoute()
+	if (S.view !== prevView || S.pane !== prevPane) {
+		if (S.modelDraft?.mode === 'launch') closeSheet($('sheet-model'))
+		leaveVoiceRoute()
+	}
 	app.dataset.view = S.view
 	for (const btn of document.querySelectorAll('[data-nav]')) {
 		const nav = btn.dataset.nav
@@ -910,8 +913,15 @@ let sessionMenu = null
 
 function openPaneTool(id, session) {
 	const sheet = $(id)
-	paneTool = { sheet, target: actionTarget(session) }
+	// The command and model confirmations describe whether work runs now or queues.
+	const status = id === 'sheet-slash' ? null : session.status
+	paneTool = { sheet, target: actionTarget(session), status, prompt: session.prompt?.fingerprint }
 	sheet.classList.remove('hidden')
+}
+
+function paneToolMatches(session) {
+	return paneTool && session && paneTool.target === actionTarget(session) &&
+		(!paneTool.status || (paneTool.status === session.status && paneTool.prompt === session.prompt?.fingerprint))
 }
 
 function menuMatches(menu, session) {
@@ -921,7 +931,7 @@ function menuMatches(menu, session) {
 
 function dismissStaleActions() {
 	if (sessionMenu && !menuMatches(sessionMenu, byKey(sessionMenu.key))) closeSheet($('sheet-menu'))
-	if (paneTool && paneTool.target !== actionTarget(byKey(S.pane))) closeSheet(paneTool.sheet)
+	if (paneTool && !paneToolMatches(byKey(S.pane))) closeSheet(paneTool.sheet)
 }
 
 // Guard taps and keyboard submissions even if a refresh is still rendering.
@@ -929,7 +939,7 @@ function guardPaneTool(event) {
 	const sheet = event.currentTarget
 	if (!sheet.classList.contains('hidden')) {
 		if (sheet.id === 'sheet-model' && S.modelDraft?.mode === 'launch') return
-		if (sheet === paneTool?.sheet && paneTool.target === actionTarget(byKey(S.pane))) return
+		if (sheet === paneTool?.sheet && paneToolMatches(byKey(S.pane))) return
 		closeSheet(sheet)
 	}
 	event.preventDefault()
