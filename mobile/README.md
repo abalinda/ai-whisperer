@@ -2,12 +2,11 @@
 
 <img src="public/icon-192.png" width="88" alt="">
 
-# AI Whisperer
+# Whisperer mobile
 
-**Work in a terminal on your desktop and pick up the same sessions on your phone.**
+**Follow your agents on your phone and reply from the same tmux sessions you use on your Mac.**
 
-A desktop terminal and mobile chat for Claude Code, Codex and Antigravity on your own machines.<br>
-One Node server per machine, vendored dependencies and no web build step.
+The [native Mac terminal](../whisperer/README.md) and this installable web app share tmux sessions. The web app runs one Node server per machine and needs no web build step.
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-a9560f)](LICENSE)
 ![Node 22+](https://img.shields.io/badge/node-22%2B-1c211b?logo=nodedotjs&logoColor=white)
@@ -52,11 +51,13 @@ It works wherever your agents already run in `tmux`: a laptop, a dev sandbox or 
 
 ## Using the session board
 
+These controls describe the web interface on phones and desktop browsers. Run the commands in this guide from the `mobile/` directory.
+
 - Desktop opens an [interactive terminal](docs/terminal.md). Type directly at the CLI prompt. The microphone opens voice capture and the pencil opens a draft. Esc hides the draft and returns to the terminal. Use **New → Open a shell** or select a running session. Split right or down to view up to four panes. The last active session and layout return on this device when the hosts reconnect.
 - Drag the sidebar edge to resize it or double-click to reset. ⌘B toggles the sidebar. ⌘K opens Find session, where you can search, sort and filter by project, machine or activity.
 - Phones open agent sessions in Chat by default. Each device remembers the view you choose. Shells and agents without a readable transcript show a terminal.
 - Closing the last tab for a session sends it to **History** on this device. The process stays alive until you end it.
-- The [macOS app](macos/README.md) supports ⌘W to close, ⇧⌘T to reopen, ⌘K to search, ⌘J to toggle Chat, and ⌘D to split. Use ⌃⌥Space to show or hide the app and hold ⌃⌥V to dictate. Browser shortcuts may be reserved by the browser. See Settings for PWA installation.
+- For the phone, open Settings for PWA installation. See the [Whisperer sidebar and shortcuts](../whisperer/README.md) for the Mac terminal.
 
 - **Newest first** orders sessions across machines. Tap **Needs you** to review questions, or **Working** to focus on active sessions. Tap the same filter again to clear it.
 - Long-press a session to pin, rename, snooze, hand off, resize, or end it. On desktop, right-click or focus the card and press Shift+F10.
@@ -68,7 +69,7 @@ It works wherever your agents already run in `tmux`: a laptop, a dev sandbox or 
 
 Use [Deck Link](docs/cmux.md) to share existing cmux agent tabs and **History → Codex** to find live and saved conversations on connected machines. Choose the host and folder directly from the quick launch dropdowns.
 
-### Desktop workspaces
+### Browser workspaces
 
 The sidebar shows each workspace’s tab count, hosts, active Git branch and number of agents waiting for you. **⌘N** opens a shell in a new workspace named after the project. Use **⇧⌘R** to rename it or the sidebar **+** to start with a named, empty workspace. **⌘T** opens a shell tab in the focused pane of the current workspace, using the same machine and folder when available. If the folder is outside the machine’s configured list, Deck uses its work root or another configured folder. Use **+** to choose an agent, machine or folder. **⌘K** finds a running session across machines. Opening a session that already has a tab switches to its workspace and pane.
 
@@ -195,7 +196,7 @@ By default, hosts offer the standard permission modes. On a trusted host, set `B
 
 ### Tests
 
-Run `node --test test/*.test.mjs`. With Playwright and Chromium available, run `node test/workspace-smoke.cjs`, `node test/desktop-smoke.cjs`, `node test/chat-smoke.cjs`, `node test/voice-smoke.cjs` and `node test/terminal-tools-smoke.cjs`. Each script also accepts a path to playwright-core. On macOS, run `./macos/test.sh` to check the native window integration.
+Run `node --test test/*.test.mjs`. With Playwright and Chromium available, run `node test/workspace-smoke.cjs`, `node test/desktop-smoke.cjs`, `node test/chat-smoke.cjs`, `node test/voice-smoke.cjs` and `node test/terminal-tools-smoke.cjs`. Each script also accepts a path to playwright-core.
 
 ## Environment Variables
 
@@ -220,7 +221,7 @@ Run `node --test test/*.test.mjs`. With Playwright and Chromium available, run `
 
 ## License
 
-Released under the [MIT License](LICENSE). Copyright © 2026 Aleksandar Balinda.
+The mobile companion is released under the [MIT License](LICENSE). Copyright © 2026 Aleksandar Balinda.
 
 Bundled dependencies include their license notices in [vendor/ws](vendor/ws/LICENSE) and [public](public/xterm.LICENSE). You may use, copy, change and share this code, also in commercial work, as long as you keep the copyright notice and the license text.
 

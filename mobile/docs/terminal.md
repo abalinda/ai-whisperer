@@ -8,7 +8,7 @@ On Mac, **⌘Return** inserts a new line in drafts, Chat and prompts. A terminal
 
 **⌘F** searches the focused terminal’s scrollback. Use Enter or Shift+Enter to cycle through results and Escape to close. **⌘=**, **⌘−** and **⌘0** adjust or reset text size across panes. Option+Left and Option+Right send the usual shell word movements. Option+Delete sends Ctrl-W. Use **⌘C** on selected text and **⌘V** to paste plain text.
 
-Command-click or Control-click an HTTP(S) URL to open it. In the native app, clicking a local path with the same modifier reveals an existing item under your home directory in Finder. Remote and browser paths copy to the clipboard.
+Command-click or Control-click an HTTP(S) URL to open it. In a browser, the same gesture on a file path copies it to the clipboard. See [Whisperer for Mac](../../whisperer/README.md) for native terminal controls.
 
 For long remote prompts, **⌘L** opens a local draft so each keystroke appears immediately. Escape hides the draft. See [terminal latency measurements](latency.md) for the host results.
 

@@ -2,7 +2,7 @@
 
 ## Existing cmux tabs
 
-Start Deck Link from a cmux terminal on the same Mac account as the board. From the repository root run this in a dedicated tab and leave it open.
+Start Deck Link from a cmux terminal on the same Mac account as the board. From the `mobile/` directory, run this in a dedicated tab and leave it open.
 
 ```sh
 node adapters/cmux.mjs
@@ -16,10 +16,10 @@ The helper uses the local cmux socket from inside cmux. Keep socket control rest
 
 ## Future Codex launches
 
-For automatic tmux integration in interactive zsh, source `macos/codex.zsh` from your shell configuration and use `deck_codex` in place of `command codex` in your launcher. If you have no launcher, you can define one.
+For automatic tmux integration in interactive zsh, source `mobile/codex.zsh` from your shell configuration and use `deck_codex` in place of `command codex` in your launcher. If you have no launcher, you can define one.
 
 ```zsh
-source /absolute/path/to/macOS-checkout/macos/codex.zsh
+source /absolute/path/to/checkout/mobile/codex.zsh
 codex() { deck_codex "$@" }
 ```
 
