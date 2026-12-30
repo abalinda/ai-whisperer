@@ -202,6 +202,29 @@ async function smoke(browser, width, height) {
 		}
 		await second.tap()
 		await menu.tap()
+		await page.tap('#menu-body [data-model-sheet]')
+		await page.waitForSelector('#sheet-model')
+		rows[1].status = 'working'
+		await refresh()
+		if (await page.isVisible('#sheet-model')) {
+			checks.push('The model sheet still offers to apply immediately after work began')
+			await page.keyboard.press('Escape')
+		}
+		Object.assign(rows[1], { status: 'needs-you', prompt: sessions[2].prompt })
+		await refresh()
+		await menu.tap()
+		await page.tap('#menu-body [data-slash-sheet]')
+		await page.fill('#slash-custom-input', '! echo example')
+		await page.tap('#slash-custom-form button')
+		await page.waitForSelector('#sheet-run-bang')
+		assert.match(await page.innerText('#run-bang-go'), /Queue/)
+		Object.assign(rows[1], { status: 'done', prompt: null })
+		await refresh()
+		if (await page.isVisible('#sheet-run-bang')) {
+			checks.push('A queued command could run immediately after the prompt closed')
+			await page.keyboard.press('Escape')
+		}
+		await menu.tap()
 		await page.waitForSelector('#menu-body [data-slash-sheet]')
 		Object.assign(rows[1], { status: 'shell', harness: 'shell', model: null, note: 'shell' })
 		await refresh()
@@ -224,17 +247,27 @@ async function smoke(browser, width, height) {
 	assert.equal(await labels.count(), 2)
 	const readable = await labels.evaluateAll(els => els.every(el => el.clientWidth >= Math.min(el.scrollWidth, 44)))
 	if (!readable) checks.push('Long folder obscures agent or model')
+	const bar = page.locator('#quick-launch')
+	assert.equal(await bar.locator('.ql-pill').count(), 4)
+	if (await bar.evaluate(el => el.scrollWidth > el.clientWidth + 1)) checks.push('Launch choices require sideways scrolling')
+	await page.tap('#quick-launch [data-ql-model]')
+	await page.waitForSelector('#sheet-model')
+	await page.evaluate(() => { location.hash = 'p=' + encodeURIComponent('primary:%0') })
+	await page.waitForSelector('#switcher [data-open="primary:%0"][aria-pressed=true]')
+	if (await page.isVisible('#sheet-model')) checks.push('Launch model preferences covered the new route')
 	assert.deepEqual(unexpectedActions, [])
-	assert.deepEqual(checks, [])
 	assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width)
 	assert.deepEqual(errors, [])
 	await page.close()
+	return checks.map(message => width + 'px ' + message)
 }
 
 ;(async () => {
 	const browser = await (process.env.PHONE_BROWSER === 'webkit' ? webkit : chromium).launch()
 	try {
-		for (const [width, height] of [[390, 844], [320, 568], [430, 932]]) await smoke(browser, width, height)
+		const issues = []
+		for (const [width, height] of [[390, 844], [320, 568], [430, 932]]) issues.push(...await smoke(browser, width, height))
+		assert.deepEqual(issues, [])
 		console.log('Passed phone keyboard, chat, drafts, menus, filters, prompt, new session and machine settings checks')
 	} finally { await browser.close() }
 })().catch(e => { console.error(e); process.exitCode = 1 })
