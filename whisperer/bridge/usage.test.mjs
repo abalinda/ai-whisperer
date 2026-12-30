@@ -121,3 +121,22 @@ test('usage is manual, concurrent callers coalesce and retry windows are enforce
 	assert.throws(() => reader.get('other'))
 	reader.stop()
 })
+
+test('the age of a status line starts when the provider wrote it', async () => {
+	let time = 95000
+	let reads = 0
+	const reader = usageReader('/unused', async () => {
+		reads++
+		return { source: 'statusline', updatedAt: reads === 1 ? 6000 : time, groups: [] }
+	}, () => time)
+	assert.equal((await reader.get('claude')).updatedAt, 6000)
+	time = 96000
+	assert.equal((await reader.get('claude')).updatedAt, 96000)
+	assert.equal(reads, 2)
+	reader.stop()
+})
+
+test('a missing spend percentage cannot look like zero remaining', () => {
+	const view = codexLimits({ rateLimits: { individualLimit: { limit: '200', remainingPercent: null } } })
+	assert.equal(view.groups[0].spendRemaining, undefined)
+})

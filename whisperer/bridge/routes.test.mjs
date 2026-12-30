@@ -61,6 +61,10 @@ test('a slow superseded host cannot overwrite the new route, removal and re-add 
 	try {
 		await client.wait(events => fs.existsSync(path.join(home, 'slow')) &&
 			snapshots(events).at(-1)?.machines.find(host => host.node === 'mac')?.online)
+		const pending = snapshots(client.events).at(-1).machines.find(host => host.node === 'boat')
+		assert.equal(pending.failure, 'connecting')
+		assert.equal(pending.online, false)
+		assert.ok(pending.lastAttempt > 0)
 		targets({ boat: 'bx_next' })
 		const expected = machines({ boat: 'bx_next' })[1].route
 		await client.wait(events => snapshots(events).at(-1)?.machines.some(host => host.route === expected && host.online))

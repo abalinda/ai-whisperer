@@ -34,7 +34,10 @@ final class WorkspaceSpy {
 }
 final class ManagerSpy {
     var tabs: [WorkspaceSpy] = []
-    func selectWorkspace(_ workspace: WorkspaceSpy) { }
+    var selected = 0
+    var stale = 0
+    func selectWorkspace(_ workspace: WorkspaceSpy) { selected += 1 }
+    func showWhispererRouteError(_ target: WhispererRoute) { stale += 1 }
     func newWhispererShell(destination: WhispererRoute, in workspace: WorkspaceSpy, pane: PaneID, anchor: UUID?) -> TerminalPanel? {
         workspace.received = pane
         workspace.log.append("remote-" + destination.node)
@@ -77,6 +80,22 @@ struct TabActions {
                 if !otherOK { failures += 1 }
                 print(otherOK ? "PASS" : "FAIL", "nonfocused", mode, node, w.log)
             }
+        }
+        // A poll or a client switch can invalidate the link after row layout.
+        let old = WhispererTab(workspaceID: w.id, stableWorkspaceID: w.id, panelID: w.focusedPanelId!,
+                                workspaceTitle: "stale", title: "stale", selected: false,
+                                link: .init(node: "boat", sessionID: nil, launchName: "old", projectGroup: nil, route: "old"))
+        w.focusedTerminalPanel?.whispererLink = .init(node: "boat", sessionID: nil, launchName: "new",
+                                                     projectGroup: nil, route: "new")
+        w.log = []
+        router.selected = 0
+        router.sidebar(.newTab(.init(id: "old", node: "boat", title: "old", workspaceID: w.id,
+                                     rows: [.init(tab: old, session: nil)])))
+        if !w.log.isEmpty || router.selected != 0 || router.stale != 1 {
+            print("FAIL stale row selected a workspace or launched a terminal")
+            failures += 1
+        } else {
+            print("PASS stale row fails visibly before workspace selection")
         }
         if failures != 0 { exit(1) }
     }
