@@ -24,7 +24,9 @@ const items = Array.from({ length: 35 }, (_, i) => ({
 async function smoke(browser, width, height) {
 	const page = await browser.newPage({ viewport: { width, height }, isMobile: true, hasTouch: true, serviceWorkers: 'block' })
 	page.setDefaultTimeout(4000)
-	const errors = [], answers = []
+	const errors = [], answers = [], unexpectedActions = []
+	const rows = sessions.map(s => ({ ...s, terminalId: 'fixture-' + s.id }))
+	let overrides = {}
 	page.on('pageerror', e => errors.push(e.message))
 	await page.route('**/*', async route => {
 		const url = new URL(route.request().url())
@@ -33,9 +35,11 @@ async function smoke(browser, width, height) {
 		if (!file.startsWith('api/')) return route.fulfill({ path: 'public/' + file })
 		if (file === 'api/events') return route.fulfill({ status: 503 })
 		if (file === 'api/state') return route.fulfill({ json: {
-			node: { name: 'Mac' }, sessions, folders: ['/demo', '/demo/site'], workRoot: '/demo', notify: {},
+			node: { name: 'Mac' }, sessions: rows, folders: ['/demo', '/demo/site'], workRoot: '/demo', notify: {},
 			health: { host: 'Mac', cpus: 4, load: .5, uptime: 4200, memUsed: 1, memTotal: 4, diskUsed: 1, diskTotal: 5 },
+			...overrides,
 		} })
+		if (['api/send', 'api/run-bang', 'api/switch', 'api/key'].includes(file)) unexpectedActions.push(file)
 		if (file === 'api/answer') answers.push(route.request().postDataJSON())
 		if (file === 'api/pane') return route.fulfill({ json: { text: 'Terminal output', width: 80 } })
 		if (file === 'api/usage') return route.fulfill({ json: {
@@ -171,6 +175,57 @@ async function smoke(browser, width, height) {
 		['50% left', '<1% left', '>99% left', 'Exhausted', 'Unavailable', 'Disabled'])
 	await page.tap('#machines summary')
 	assert.match(await page.innerText('#machines'), /Disk/)
+	await page.tap('.tabbar [data-nav=list]')
+	await page.tap('.summary [data-activity=needs-you][aria-pressed=true]')
+	const refresh = () => page.evaluate(() => NodeManager.refreshState(NodeManager.get('primary')))
+	const checks = []
+	if (width === 390) {
+		// A picker must stay bound to the agent for which it was opened.
+		const second = page.locator('#switcher [data-open="primary:%1"]')
+		await page.tap('#groups [data-open="primary:%0"]')
+		for (const action of ['slash', 'model', 'run-bang']) {
+			await second.tap()
+			await menu.tap()
+			await page.tap(action === 'model' ? '#menu-body [data-model-sheet]' : '#menu-body [data-slash-sheet]')
+			if (action === 'run-bang') {
+				await page.fill('#slash-custom-input', '! echo example')
+				await page.tap('#slash-custom-form button')
+			}
+			const sheet = page.locator('#sheet-' + action)
+			await sheet.waitFor({ state: 'visible' })
+			await page.goBack()
+			await page.waitForSelector('#switcher [data-open="primary:%0"][aria-pressed=true]')
+			if (await sheet.isVisible()) {
+				checks.push(action + ' remained actionable on a different tab')
+				await page.keyboard.press('Escape')
+			}
+		}
+		await second.tap()
+		await menu.tap()
+		await page.waitForSelector('#menu-body [data-slash-sheet]')
+		Object.assign(rows[1], { status: 'shell', harness: 'shell', model: null, note: 'shell' })
+		await refresh()
+		if (await page.isVisible('#menu-body [data-slash-sheet]')) {
+			checks.push('Claude commands survived a return to shell')
+			await page.keyboard.press('Escape')
+		}
+		await page.tap('.back')
+	}
+	const folder = '/demo/a-very-long-worktree-name-for-a-phone-display'
+	overrides = {
+		node: { name: 'My laptop' }, peers: [{ url: 'http://localhost:9922', label: 'Cloud' }],
+		folders: ['/demo', folder], lastFolder: folder,
+		harnesses: { codex: { installed: true, defaults: { model: 'GPT-5', effort: 'high' } } },
+	}
+	await refresh()
+	await page.fill('#ask-input', 'Check the target')
+	await page.selectOption('#quick-launch [data-ql-folder]', folder)
+	const labels = page.locator('#quick-launch .ql-pill:has([data-ql-agent]) strong, #quick-launch [data-ql-model] strong')
+	assert.equal(await labels.count(), 2)
+	const readable = await labels.evaluateAll(els => els.every(el => el.clientWidth >= Math.min(el.scrollWidth, 44)))
+	if (!readable) checks.push('Long folder obscures agent or model')
+	assert.deepEqual(unexpectedActions, [])
+	assert.deepEqual(checks, [])
 	assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width)
 	assert.deepEqual(errors, [])
 	await page.close()
