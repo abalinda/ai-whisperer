@@ -1,5 +1,14 @@
 import Foundation
 
+@MainActor final class TerminalPanel {
+    enum Health { case live, shellExited }
+    let id = UUID()
+    var surface: TerminalPanel { self }
+    var renderHealth = Health.live
+    var isClosingPanel = false
+    var whispererLink: WhispererLink?
+}
+
 @main @MainActor
 struct HelperCheck {
     static let suite = "whisperer-fixture-" + UUID().uuidString
@@ -30,6 +39,8 @@ struct HelperCheck {
         let file = WhispererSnapshot.fileURL
         guard file.path.hasPrefix(currentRoot + "/.config/whisperer-review/") else { exit(1) }
         try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let aliases = file.deletingLastPathComponent().appendingPathComponent("machines.json")
+        try Data(#"{"hetzner":"before"}"#.utf8).write(to: aliases)
         let now = Int64(Date().timeIntervalSince1970 * 1000)
         let raw = try String(contentsOf: target.appendingPathComponent("sessions.json"), encoding: .utf8)
             .replacingOccurrences(of: "123456", with: String(now))
@@ -45,15 +56,61 @@ struct HelperCheck {
             exit(1)
         }
         print("PASS an unclaimed connection can be retried")
-        final class Panel {
-            var link: WhispererLink?
-        }
-        var panel: Panel? = Panel()
-        panel?.link = WhispererBridge.restore(surface)?.link
-        WhispererBridge.trackClient(UUID()) { [weak panel] in panel?.link }
+        var failures = 0
+        let panel = TerminalPanel()
+        panel.bindWhispererSession(WhispererBridge.restore(surface)!.link)
         guard WhispererBridge.restore(surface) == nil else { print("FAIL duplicate client"); exit(1) }
-        panel = nil
-        guard WhispererBridge.restore(surface) != nil else { print("FAIL reconnect after close"); exit(1) }
-        print("PASS a live panel blocks a duplicate and closing it permits a later reconnect")
+        panel.close()
+        withExtendedLifetime(panel) {
+            if WhispererBridge.restore(surface) == nil {
+                print("FAIL retained closed panel blocked a reconnect")
+                failures += 1
+            } else {
+                print("PASS a closed panel releases the connection before deallocation")
+            }
+        }
+
+        // One popover and one palette inspector share a sample. The helper
+        // reports a route change between the first request and its response.
+        let fake = #"""
+        import fs from 'node:fs'
+        import { createInterface } from 'node:readline'
+        const file = process.env.CMUXTERM_REPO_ROOT + '/.config/whisperer-review/machines.json'
+        let requests = 0
+        createInterface({ input: process.stdin }).on('line', line => {
+            const command = JSON.parse(line)
+            if (command.action !== 'sample') return
+            if (++requests === 1) {
+                fs.writeFileSync(file, JSON.stringify({ hetzner: 'after' }))
+                console.log(JSON.stringify({ snapshot: { version: 1, updatedAt: Date.now(), machines: [] } }))
+            } else {
+                console.log(JSON.stringify({ sample: { node: command.node, route: command.route, sampledAt: requests } }))
+            }
+        })
+        """#
+        try fake.write(to: target.appendingPathComponent("whisperer/bridge/bridge.mjs"), atomically: true, encoding: .utf8)
+        let bridge = WhispererBridge.shared
+        let ids = [UUID(), UUID()]
+        guard let first = bridge.destinations.first(where: { $0.node == "hetzner" }) else { exit(1) }
+        for id in ids { bridge.inspect(first, id: id) }
+        for _ in 0..<150 where bridge.destinations.contains(first) { try await Task.sleep(for: .milliseconds(20)) }
+        guard let next = bridge.destinations.first(where: { $0.node == "hetzner" }), next != first else {
+            print("FAIL missing route rotation")
+            exit(1)
+        }
+        for id in ids {
+            bridge.dismiss(first, id: id)
+            bridge.inspect(next, id: id)
+        }
+        for _ in 0..<100 where bridge.samples[next.node] == nil { try await Task.sleep(for: .milliseconds(20)) }
+        let sample = bridge.samples[next.node]
+        if sample?.route != next.route || sample?.sampledAt != 2 {
+            print("FAIL two inspectors did not refresh the new route")
+            failures += 1
+        } else {
+            print("PASS two inspectors share a new sample after the route changes")
+        }
+        for id in ids { bridge.dismiss(next, id: id) }
+        if failures > 0 { exit(1) }
     }
 }
