@@ -484,7 +484,7 @@ const NodeManager = {
 			throw new Error(data.error || 'Log in first.')
 		}
 		if (res.status === 409 && (apiPath === 'switch' || apiPath === 'run-bang') && this.nodes.get(nodeId) === node) {
-			this.refreshState(node).catch(() => {})
+			await this.refreshState(node).catch(() => {})
 		}
 		if (!res.ok) throw new Error(data.error || 'Something went wrong. Try again.')
 		return data
@@ -932,7 +932,7 @@ function openPaneTool(id, session) {
 
 function paneToolMatches(session) {
 	return paneTool && session && paneTool.target === actionTarget(session) &&
-		(!paneTool.status || (paneTool.status === session.status && paneTool.prompt === session.prompt?.fingerprint))
+		(paneTool.sending || !paneTool.status || (paneTool.status === session.status && paneTool.prompt === session.prompt?.fingerprint))
 }
 
 function menuMatches(menu, session) {
@@ -2085,6 +2085,10 @@ function openRunBangSheet(rawCmd) {
 		.trim()
 		.replace(/^!\s*/, '')
 	if (!cmd) return
+	confirmBang(s, cmd)
+}
+
+function confirmBang(s, cmd) {
 	S.runBangCmd = cmd
 	$('run-bang-target').textContent = label(s)
 	$('run-bang-preview').textContent = cmd
@@ -2123,14 +2127,15 @@ $('run-bang-go').addEventListener('click', async () => {
 	const cmd = S.runBangCmd
 	const tool = paneTool
 	const s = byKey(S.pane)
-	if (!parsed || !cmd || !s || !tool) return
+	if (!parsed || !cmd || !s || !tool || tool.sending) return
+	tool.sending = true
 	const goBtn = $('run-bang-go')
 	goBtn.disabled = true
 	goBtn.textContent = s?.status === 'needs-you' ? 'Queuing…' : 'Running…'
 	try {
 		const res = await api('run-bang', { ...confirmedPane(s), command: cmd }, parsed.nodeId)
-		if (tool !== paneTool || tool.target !== actionTarget(byKey(S.pane))) return
-		closeSheet($('sheet-run-bang'))
+		if (tool.target !== actionTarget(byKey(S.pane))) return
+		if (tool === paneTool) closeSheet($('sheet-run-bang'))
 		if (res.queued) {
 			toast('Queued (!) — runs after prompt')
 			NodeManager.refreshState(NodeManager.get(parsed.nodeId)).catch(() => {})
@@ -2143,10 +2148,11 @@ $('run-bang-go').addEventListener('click', async () => {
 		}
 		setTimeout(tick, 350)
 	} catch (error) {
-		if (tool !== paneTool) return
+		if (tool.target !== actionTarget(byKey(S.pane))) return
 		toast(error.message)
-		goBtn.disabled = false
-		goBtn.textContent = s?.status === 'shell' ? 'Run in shell' : s?.status === 'needs-you' ? 'Queue (!)' : 'Run in Claude (!)'
+		// Keep the text but require a new confirmation against the latest state.
+		// A dismissed or replaced sheet must never be reopened by a late response.
+		if (tool === paneTool) confirmBang(byKey(S.pane), cmd)
 	}
 })
 
