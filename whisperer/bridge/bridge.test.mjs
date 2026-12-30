@@ -54,11 +54,25 @@ test('parent EOF cancels a pending remote poll without overwriting the last resu
 	const closed = once(child, 'close')
 	const pending = path.join(home, 'pending')
 	const snapshot = path.join(dir, 'sessions.json')
-	for (let i = 0; i < 100 && !(fs.existsSync(pending) && fs.existsSync(snapshot)); i++) await delay(20)
-	const before = fs.readFileSync(snapshot, 'utf8')
-	const pid = Number(fs.readFileSync(pending))
+	// The first publication now advertises connecting hosts. Wait for the
+	// independent Mac result so it cannot race the shutdown assertion.
+	let before, pid
+	for (let i = 0; i < 100; i++) {
+		if (fs.existsSync(pending) && fs.existsSync(snapshot)) {
+			pid = Number(fs.readFileSync(pending))
+			const raw = fs.readFileSync(snapshot, 'utf8')
+			const { machines } = JSON.parse(raw)
+			if (pid > 0 && machines.some(m => m.node === 'mac' && m.online) &&
+				machines.some(m => m.node === 'boat' && m.failure === 'connecting')) {
+				before = raw
+				break
+			}
+		}
+		await delay(20)
+	}
 	child.stdin.end()
 	assert.deepEqual(await closed, [0, null])
+	assert.ok(before, 'the local check completed while the remote check was pending')
 	assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' })
 	assert.equal(fs.readFileSync(snapshot, 'utf8'), before)
 })
