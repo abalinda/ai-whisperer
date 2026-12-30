@@ -843,3 +843,178 @@ body.kb-open .composer { padding-bottom: 6px; }
 .history-text article div { margin-top:5px; white-space:pre-wrap }
 .history-text article b { color:var(--muted); font:600 12px var(--mono) }
 .history-text article:nth-child(odd) b { color:var(--accent) }
+
+/* Phone board. Match the inverse of desktopLayout in app.js. */
+@media (width < 520px), (width < 960px) and (not (pointer: fine)) {
+	:root { --bg:#f8f9f6; --rail:#f8f9f6; --card:#fff; --muted:#61695f; --secondary:#596157 }
+	:root[data-theme=dark] { --bg:#121512; --rail:#121512; --card:#1e231e; --muted:#a7afa4; --secondary:#b5bcaf }
+	.app { height:var(--phone-height,100dvh) }
+	button, summary { touch-action:manipulation }
+	.btn, .label, label, .segments button, .tabbar button, .action-btn, .model-chip {
+		font-family:var(--sans); letter-spacing:normal; text-transform:none;
+	}
+	.btn, .btn.small, .segments.wide button { min-height:44px; font-size:14px }
+	.label, label { font-size:13px; font-weight:600 }
+	input, textarea, select { font-size:16px }
+	.scroll { overscroll-behavior:contain }
+	#list .topbar { padding-inline:16px 10px; gap:8px }
+	#list .live span { display:none }
+	#list .logo { font-size:clamp(16px,5vw,21px) }
+	#list .summary button { min-height:44px; background:transparent; font-size:13px; padding-inline:6px }
+	#list .summary button[aria-pressed=true] { background:var(--card); border-color:currentColor }
+	#list .summary button:disabled { display:none }
+	.summary b { font:inherit; font-variant-numeric:tabular-nums }
+	#list .scroll { padding:0 16px 10px }
+	#list .sidebar-filters { display:flex; flex-direction:column }
+	.mobile-spaces { padding:0 0 8px; gap:18px }
+	.mobile-spaces button { padding:0; min-height:44px; border-radius:0; border-bottom:2px solid transparent }
+	.mobile-spaces button[aria-pressed=true] { color:var(--accent); background:none; border-color:currentColor }
+	#list .filter-row { position:relative; display:flex; flex-wrap:wrap; gap:6px; margin:0 0 6px }
+	.filter-row .search-icon { position:absolute; top:13px; left:12px; width:18px; height:18px; color:var(--muted); pointer-events:none }
+	#list .filter-row input { padding-left:38px; min-height:44px; font-size:16px; flex:1 0 calc(100% - 100px) }
+	#list .filter-row select { flex:1 0 45%; max-width:100%; min-height:44px; padding-inline:10px; font-size:16px }
+	#list:not(.filtering) :is(.filter-row select, #node-bar) { display:none }
+	#list #node-bar { order:1 }
+	#phone-filter-summary { order:2 }
+	#list .filter-row button { color:var(--secondary) }
+	#list #phone-filter[aria-expanded=true] { background:var(--accent-soft); color:var(--accent) }
+	#phone-filter-summary { background:transparent; color:var(--accent); border:none; text-align:left; min-height:44px; padding:0 4px; font-size:14px; font-weight:600; overflow-wrap:anywhere }
+	#list .node-pill { min-height:44px; font:550 14px var(--sans); letter-spacing:normal; text-transform:none }
+
+	/* Titles lead. Keep the question or current work, omit idle boilerplate. */
+	#groups .card { margin:0; border:0; border-bottom:1px solid var(--line-soft); border-radius:0; box-shadow:none; background:none }
+	#groups .card-open { gap:4px; padding:13px 44px 13px 0 }
+	#groups .card-open:active { background:var(--line-soft) }
+	#groups .card-title { order:-1; padding:0; font-weight:600 }
+	#groups .pin-mark svg { width:14px; height:14px; color:var(--accent); fill:currentColor; margin-right:6px }
+	#groups .row-menu { position:absolute; right:-6px; top:4px; color:var(--muted) }
+	#groups .card-line { padding:0; gap:8px; font:13px/18px var(--sans); color:var(--secondary) }
+	#groups .age { flex:none; color:var(--muted); font-variant-numeric:tabular-nums }
+	.card-line .state, .phone-source .state { font:600 12px var(--sans); text-transform:none; letter-spacing:0; gap:5px }
+	.card-line .state.done, .phone-source .state.done { color:var(--muted) }
+	.state.done i { background:var(--live) }
+	#groups .card:not(.needs-you,.working,.snoozed,.offline) .activity { display:none }
+	#groups .card.needs-you { border:0; border-radius:13px; background:var(--accent-soft); margin-block:8px }
+	#groups .needs-you .card-open { padding-left:12px }
+	#groups .needs-you .row-menu { right:0 }
+	#groups .needs-you .activity { font-weight:500 }
+	#groups .needs-you .state { color:color-mix(in srgb,var(--accent) 80%,var(--text)) }
+	#groups .card:has(> .pr-badge) .card-open { padding-bottom:3px }
+	#groups .card > .pr-badge { position:static; margin:0 0 10px 0; min-height:34px; padding:4px 10px }
+	#groups .needs-you > .pr-badge { margin-left:12px }
+	#groups .card .activity { padding-right:0 }
+	#groups .prompt-context { margin:0 12px; padding:10px; color:var(--text) }
+	#groups .expanded { padding-bottom:12px }
+	.quick { padding-left:0; margin:8px 0 16px }
+	.quick .btn { flex:auto }
+
+	/* A single starter field. Reveal destinations before a send or voice countdown. */
+	.list-dock { padding:8px 12px 6px; border:0 }
+	#list-dock:not(:focus-within, :has(.go.ready, .voice-bar:not(.hidden), .sendbar:not(.hidden))) .quick-launch-bar { display:none }
+	.ask:not(.submitting) .go:not(.ready), .composer:not(.submitting) .send:disabled { display:none }
+	.ql-pill { margin:0; min-height:44px; min-width:0; padding-inline:8px; gap:3px; flex:1 1 auto; justify-content:center; font:500 13px var(--sans); letter-spacing:normal; text-transform:none }
+	.ql-pill strong { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:550 }
+	.tabbar { padding-top:4px; border:0 }
+	.tabbar button { min-height:46px; font-size:11px; min-width:58px; justify-content:center }
+	.tabbar button.on { color:var(--accent) }
+	.tabbar .tab-new { min-width:44px; width:44px; height:44px; border-radius:50%; border:0; color:var(--text); background:var(--line-soft); box-shadow:none }
+
+	/* Leave chat and voice on the surface. Show session tools in the menu. */
+	.pane-head { padding-right:5px; gap:0 }
+	#pane-head [data-command=close], #phone-mode[data-mode=terminal] svg:last-child, #phone-mode[data-mode=chat] svg:first-child { display:none }
+	#terminal-menu { display:grid }
+	.pane-info .name { font-size:16px; line-height:21px; font-weight:620 }
+	.phone-source { display:flex; align-items:center; gap:8px; margin-top:2px; color:var(--muted); font-size:12px }
+	.phone-source .state { margin-left:0 }
+	.phone-source .state i { width:6px; height:6px }
+	.phone-source > :last-child { overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
+	.live-work-bar { background:none; padding:0 10px 0 16px; font:14px/1.4 var(--sans); color:var(--muted); border-color:var(--line-soft) }
+	.action-btn.stop-btn { min-height:44px; background:none; border:0; font-size:14px; padding-inline:10px }
+	.subagents-bar { padding:0 12px }
+	.subagents-toggle { border:0; min-height:44px; background:none; padding:4px; font-family:var(--sans) }
+	.subagents-list { max-height:min(26dvh,160px) }
+	.chat { padding:14px 16px; gap:14px }
+	.msg.assistant { font-size:16px; line-height:1.55 }
+	.msg.user { font-size:16px }
+	.msg.user .bubble { border:0; border-radius:18px 18px 5px 18px; padding:10px 14px }
+	.msg.assistant > :last-child { margin-bottom:0 }
+	#prompt-card { max-height:min(44dvh,calc(var(--phone-height,100dvh) * .42)) }
+	.prompt { margin:6px 12px 0; padding:12px; background:var(--card); border:1px solid var(--line); border-radius:16px }
+	.prompt .q { font:600 15px/1.4 var(--sans) }
+	.prompt .prompt-context { margin:6px 0; background:var(--line-soft); color:var(--text) }
+	.prompt .options { display:grid; grid-template-columns:repeat(auto-fit,minmax(110px,1fr)) }
+	.prompt .options .btn { justify-content:center; padding:6px 8px; min-height:44px; overflow-wrap:anywhere }
+	.prompt .options .btn:last-child { grid-column:1/-1; border-color:transparent; background:transparent; color:var(--muted) }
+	.prompt .options.confirmation { grid-template-columns:1fr 1fr auto }
+	.prompt .options.confirmation .btn:last-child { grid-column:auto }
+	.composer { align-items:flex-end; gap:2px; padding:4px; margin:8px 12px; border:1px solid var(--line); background:var(--card); border-radius:27px }
+	.composer:focus-within { border-color:var(--accent) }
+	.composer .attach { border:0; margin:0; background:none }
+	.composer .send, .composer .mic, .ask .mic { width:44px; height:44px }
+	.composer textarea { min-height:44px; padding:10px 5px; font-size:16px; background:transparent; border:none; box-shadow:none; border-radius:0; line-height:1.45 }
+	.switcher-dock { background:transparent; border:0; padding-top:0 }
+	.switcher { position:relative; gap:3px }
+	.switcher .tab { min-height:44px; font:550 14px var(--sans); letter-spacing:normal; text-transform:none; padding-inline:10px; max-width:min(75%,265px); white-space:nowrap }
+	.switcher .tab span { overflow:hidden; text-overflow:ellipsis }
+	.switcher .tab.on { background:var(--line-soft); border-color:transparent; max-width:min(88%,320px) }
+	.switcher .tab i { width:7px; height:7px }
+	#pane:has(.switcher-dock.empty) { padding-bottom:env(safe-area-inset-bottom) }
+	body.kb-open #pane { padding-bottom:0 }
+	body.kb-open #list:has(#search:focus) .list-dock:not(:has(.voice-bar:not(.hidden), .sendbar:not(.hidden))) { display:none }
+	body.kb-open .composer { margin-block:4px }
+	body.kb-open :is(.composer, .ask) textarea { max-height:min(95px,24dvh) }
+	body.kb-open .subagents-bar { display:none }
+	body.kb-open .live-work-bar { padding-block:0 }
+
+	/* Reuse the desktop workflows in sheets with larger targets. */
+	.sheet-body { overscroll-behavior:contain; max-height:calc(var(--phone-height,100dvh) * .94) }
+	#new-heading { font-size:20px; color:var(--text) }
+	#new-form .segments { margin-bottom:0 }
+	#new-options { border-block:1px solid var(--line); margin-top:12px }
+	#new-options summary { min-height:48px; padding-block:13px; font-size:15px; font-weight:550; cursor:pointer }
+	#new-options-value { float:right; color:var(--muted); font-weight:400; max-width:54%; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+	#new-options[open] { padding-bottom:12px }
+	#sheet-new .sheet-body { padding-bottom:0; scroll-padding-bottom:86px }
+	#new-form .actions { position:sticky; bottom:0; margin:0; padding:10px 0 calc(14px + env(safe-area-inset-bottom)); background:var(--bg) }
+	.row2 { grid-template-columns:repeat(2, minmax(0,1fr)) }
+	#new-form .check { margin-top:8px }
+	.menu-meta { font-size:13px; color:var(--muted); margin-top:4px; overflow-wrap:anywhere }
+	#menu-body > [data-close] { float:right; margin:0 0 8px 12px }
+	#menu-body summary { padding-block:13px; cursor:pointer }
+	.menu-tools { display:flex; flex-wrap:wrap; gap:6px; margin-top:12px }
+	.menu-tools :is(button, .model-chip) { min-height:44px; max-width:100%; font-size:13px; overflow-wrap:anywhere }
+	#session-menu-title { overflow-wrap:anywhere }
+	.menu-item { min-height:46px; padding-block:10px }
+	#settings .topbar h1 { font-size:18px; color:var(--text) }
+	#settings .topbar .logo { display:none }
+	#settings .topbar { padding-bottom:0 }
+	.setting { flex-wrap:wrap }
+	#machines .group { margin-bottom:6px; border-radius:12px }
+	.machine-head { padding-block:10px; min-height:48px; list-style:none; cursor:pointer }
+	.machine-head::-webkit-details-marker { display:none }
+	.machine-head b, .setting .txt { overflow-wrap:anywhere }
+	.machine-head svg { color:var(--muted); width:16px; height:16px }
+	.machine-status { margin-left:auto; color:var(--muted); font-size:13px }
+	#machines [open] .machine-head svg { transform:rotate(90deg) }
+	#machines .machine-head + .setting { padding-top:0 }
+	.setting .txt summary { padding-block:10px; cursor:pointer }
+
+	@media (width < 360px) {
+		#list .topbar { padding-inline:10px 6px; gap:6px }
+		#list .summary button { padding-inline:3px; font-size:12px }
+		#list .scroll { padding-inline:12px }
+	}
+	@media (height < 680px) {
+		#sheet-new .sheet-body { padding-top:10px }
+		#new-heading { font-size:18px }
+		#new-form label { margin:5px 0 2px }
+		#new-form .row2 label { font-size:12px }
+	}
+	@media (prefers-reduced-motion:reduce) {
+		.tab i, .state i, .dots i, .sa-dot, .agent-badge i, .pr-badge i, .mic { animation:none !important }
+	}
+	@media (prefers-reduced-motion:no-preference) {
+		.sheet-body { animation:sheet-in .14s ease-out }
+		@keyframes sheet-in { from { opacity:.8; transform:translateY(12px) } }
+	}
+}

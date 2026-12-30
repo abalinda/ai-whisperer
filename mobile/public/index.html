@@ -71,13 +71,15 @@ applyTheme(initialTheme)
 			</div>
 		</header>
 		<div class="scroll">
-			<div class="sidebar-filters">
+			<div class="sidebar-filters" id="session-filters">
 				<div class="mobile-spaces hidden" id="mobile-spaces" role="group" aria-label="Workspaces"></div>
 				<div class="node-bar hidden" id="node-bar"></div>
 				<div class="filter-row">
-					<svg class="desktop-only search-icon" viewBox="0 0 24 24"><circle cx="10" cy="10" r="6.5"/><path d="m15 15 6 6"/></svg>
+					<svg class="search-icon" aria-hidden="true" viewBox="0 0 24 24"><circle cx="10" cy="10" r="6.5"/><path d="m15 15 6 6"/></svg>
 					<input class="search" id="search" type="search" placeholder="Search…" aria-label="Search sessions" autocomplete="off">
 					<kbd class="desktop-only" id="search-hint">⌘K</kbd>
+					<button class="icon-btn narrow-only" id="phone-filter" aria-expanded="false" aria-controls="session-filters" aria-label="Filter and sort sessions"><svg viewBox="0 0 24 24"><path d="M3 7h4m4 0h10M3 17h10m4 0h4"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="17" r="2"/></svg></button>
+					<button class="icon-btn narrow-only" data-command="history" aria-label="History"><svg viewBox="0 0 24 24"><path d="M3 4v6h6M4 9a9 9 0 1 1 0 7M12 7v5l3 2"/></svg></button>
 					<select id="project-filter" aria-label="Filter by project"></select>
 					<select id="group-by" aria-label="Session order">
 						<option value="stable">Newest first</option>
@@ -85,9 +87,9 @@ applyTheme(initialTheme)
 						<option value="project">By project</option>
 					</select>
 				</div>
+				<button class="narrow-only" id="phone-filter-summary" data-clear-filters hidden></button>
 			</div>
 			<div id="groups"></div>
-			<button class="btn small narrow-only" data-command="history">History</button>
 		</div>
 		<div class="list-dock" id="list-dock">
 			<div class="quick-launch-bar" id="quick-launch"></div>
@@ -95,7 +97,7 @@ applyTheme(initialTheme)
 			<div class="picture-strip" id="ask-input-pictures" aria-live="polite"></div>
 			<form class="ask" id="ask">
 				<button type="button" class="attach" aria-label="Attach pictures" title="Attach pictures"></button>
-				<textarea id="ask-input" rows="1" placeholder="Start a session…" autocomplete="off" enterkeyhint="go"></textarea>
+				<textarea id="ask-input" rows="1" placeholder="Start a session…" aria-label="Start a session" autocomplete="off" enterkeyhint="go"></textarea>
 				<button type="button" class="mic primary-mic" data-mic="ask-input" aria-label="Tap or hold to speak"></button>
 				<button class="go" type="submit" aria-label="Start"><svg viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button>
 			</form>
@@ -120,7 +122,11 @@ applyTheme(initialTheme)
 				<button class="icon-btn" data-command="choose-down" title="Choose a session to split down" aria-label="Split down"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 12h18"/></svg></button>
 				<button class="icon-btn hidden" id="unsplit" data-command="unsplit" title="Keep only focused pane" aria-label="Keep only focused pane"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/></svg></button>
 			</div>
-			<button class="icon-btn" id="terminal-menu" data-pane-menu title="Session actions" aria-label="Session actions"><svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg></button>
+			<button class="icon-btn narrow-only hidden" id="phone-mode" aria-label="Open Terminal">
+				<svg viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="m6 9 3 3-3 3m6 0h5"/></svg>
+				<svg viewBox="0 0 24 24"><path d="M3 7a3 3 0 0 1 3-3h12a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3H9l-5 3v-4a3 3 0 0 1-1-2zM8 9h8M8 13h5"/></svg>
+			</button>
+			<button class="icon-btn" id="terminal-menu" data-pane-menu aria-haspopup="dialog" title="Session actions" aria-label="Session actions"><svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg></button>
 			<button class="icon-btn" data-command="close" aria-label="Close to history" title="Close to history"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
 		</header>
 		<div class="live-work-bar hidden" id="live-work-bar"></div>
@@ -140,14 +146,14 @@ applyTheme(initialTheme)
 		<div class="picture-strip" id="text-pictures" aria-live="polite"></div>
 		<form class="composer" id="composer">
 			<button type="button" class="attach" aria-label="Attach pictures" title="Attach pictures"></button>
-			<textarea id="text" rows="1" placeholder="Reply…" enterkeyhint="send"></textarea>
+			<textarea id="text" rows="1" placeholder="Reply…" aria-label="Reply" enterkeyhint="send"></textarea>
 			<button type="button" class="mic primary-mic" data-mic="text" aria-label="Tap or hold to speak"></button>
 			<button class="send" type="submit" aria-label="Send"><svg viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></svg></button>
 		</form>
 		<div class="voice-bar hidden" id="pane-voice-bar"></div>
 		<div class="switcher-dock" id="switcher-dock">
 			<button class="icon-btn inbox-toggle" data-inbox aria-label="Inbox and recent sessions"><svg viewBox="0 0 24 24"><path d="M3 13 6 4h12l3 9v7H3zM3 13h5l2 3h4l2-3h5"/></svg><b class="count-badge" data-inbox-count></b></button>
-			<div class="switcher" id="switcher"></div>
+			<div class="switcher" id="switcher" role="group" aria-label="Switch session"></div>
 		</div>
 	</section>
 
@@ -208,17 +214,17 @@ applyTheme(initialTheme)
 	<div id="inbox-rows"></div>
 </div></div>
 
-<div id="sheet-new" class="sheet hidden"><div class="sheet-body">
-	<h2 class="label">New session</h2>
+<div id="sheet-new" class="sheet hidden" role="dialog" aria-modal="true" aria-labelledby="new-heading"><div class="sheet-body">
+	<h2 class="label" id="new-heading">New session</h2>
 	<form id="new-form">
 		<div id="new-node-wrap" class="hidden">
 			<label for="new-node">Machine</label>
 			<select id="new-node"></select>
 		</div>
 		<div id="new-harness-wrap" class="hidden">
-			<label>Harness</label>
+			<label id="new-agent-label">Agent</label>
 			<input type="hidden" id="new-harness" value="claude">
-			<div class="segments wide" id="new-harness-bar">
+			<div class="segments wide" id="new-harness-bar" role="group" aria-labelledby="new-agent-label">
 				<button type="button" class="on" data-new-harness="claude">Claude</button>
 				<button type="button" data-new-harness="agy">Gemini</button>
 				<button type="button" data-new-harness="codex">Codex</button>
@@ -229,24 +235,27 @@ applyTheme(initialTheme)
 		<label for="new-prompt" id="new-prompt-label">What should Claude do?</label>
 		<div class="picture-strip" id="new-prompt-pictures" aria-live="polite"></div>
 		<div class="with-mic">
-			<button type="button" class="attach" aria-label="Attach pictures" title="Attach pictures"></button><textarea id="new-prompt" rows="3" placeholder="Optional. Leave empty to start with a blank session."></textarea><button type="button" class="mic" data-mic="new-prompt" aria-label="Speak"></button></div>
+			<button type="button" class="attach" aria-label="Attach pictures" title="Attach pictures"></button><textarea id="new-prompt" rows="3" placeholder="Optional prompt…"></textarea><button type="button" class="mic" data-mic="new-prompt" aria-label="Speak"></button></div>
 		<div class="voice-bar hidden" id="new-voice-bar"></div>
 		<label for="new-folder">Folder</label>
 		<select id="new-folder"></select>
 		<button type="button" class="btn small hidden" id="new-shell">Open a shell in this folder</button>
-		<label>Model <span class="label-sub" id="new-model-default"></span></label>
-		<input type="hidden" id="new-model" value="">
-		<div class="pick-grid compact" id="new-model-grid"></div>
-		<div id="new-effort-wrap">
-			<label>Effort <span class="label-sub" id="new-effort-default"></span></label>
-			<input type="hidden" id="new-effort" value="">
-			<div class="segments wide" id="new-effort-bar"></div>
-		</div>
 		<div class="row2">
 			<div><label for="new-mode">Permission mode</label>
 				<select id="new-mode"><option value="auto">auto</option><option value="default">ask each time</option><option value="acceptEdits">accept edits</option><option value="plan">plan</option></select></div>
 			<div><label for="new-name">Name</label><input id="new-name" pattern="[a-z0-9][a-z0-9-]{0,29}" placeholder="from the prompt" autocapitalize="none" autocorrect="off"></div>
 		</div>
+		<details id="new-options" open>
+			<summary class="narrow-only">Model &amp; effort <span id="new-options-value"></span></summary>
+			<label>Model <span class="label-sub" id="new-model-default"></span></label>
+			<input type="hidden" id="new-model" value="">
+			<div class="pick-grid compact" id="new-model-grid"></div>
+			<div id="new-effort-wrap">
+				<label>Effort <span class="label-sub" id="new-effort-default"></span></label>
+				<input type="hidden" id="new-effort" value="">
+				<div class="segments wide" id="new-effort-bar"></div>
+			</div>
+		</details>
 		<label class="check"><input id="new-resume" type="checkbox"> <span id="resume-label">Continue the last conversation in this folder</span></label>
 		<div id="thread-wrap" class="hidden"><label for="new-thread">Recent Codex conversations in this folder</label><select id="new-thread" disabled required></select></div>
 		<div class="actions"><button type="button" class="btn" data-close>Cancel</button><button class="btn primary" type="submit">Start</button></div>
@@ -345,7 +354,7 @@ applyTheme(initialTheme)
 	</form>
 </div></div>
 
-<div id="sheet-confirm" class="sheet hidden"><div class="sheet-body">
+<div id="sheet-confirm" class="sheet hidden" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-msg"><div class="sheet-body">
 	<h2 class="label" id="confirm-title">Confirm</h2>
 	<p class="hint" id="confirm-msg"></p>
 	<div class="actions"><button type="button" class="btn" id="confirm-cancel">Cancel</button><button type="button" class="btn primary" id="confirm-ok">Confirm</button></div>

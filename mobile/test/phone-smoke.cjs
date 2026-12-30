@@ -9,6 +9,13 @@ const sessions = ['Review sidebar layout', 'Search results', 'Build summary', 'R
 	branch: 'main', changedAt: Date.now(), created: 1000 - i, harness: 'claude', model: 'Opus',
 	status: i === 0 ? 'working' : 'done', note: i === 0 ? 'Running checks' : 'Ready',
 }))
+sessions[1].title = 'Review the search results for this workspace on a smaller screen'
+sessions[1].subagents = [{ id: 'a', status: 'running', description: 'Check the layout', startedAt: Date.now() }]
+sessions[2].status = 'needs-you'
+sessions[2].prompt = {
+	kind: 'confirm', question: 'Run the tests?', context: ['npm test'], fingerprint: 'test-fingerprint',
+	options: [{ key: '1', label: 'Allow' }, { key: '2', label: 'Reject', style: 'danger' }],
+}
 const items = Array.from({ length: 35 }, (_, i) => ({
 	kind: i % 2 ? 'user' : 'assistant', text: 'Message ' + i + '. ' + sessions[i % sessions.length].title,
 }))
@@ -16,7 +23,7 @@ const items = Array.from({ length: 35 }, (_, i) => ({
 async function smoke(browser, width, height) {
 	const page = await browser.newPage({ viewport: { width, height }, isMobile: true, hasTouch: true, serviceWorkers: 'block' })
 	page.setDefaultTimeout(4000)
-	const errors = []
+	const errors = [], answers = []
 	page.on('pageerror', e => errors.push(e.message))
 	await page.route('**/*', async route => {
 		const url = new URL(route.request().url())
@@ -26,6 +33,12 @@ async function smoke(browser, width, height) {
 		if (file === 'api/events') return route.fulfill({ status: 503 })
 		if (file === 'api/state') return route.fulfill({ json: {
 			node: { name: 'Mac' }, sessions, folders: ['/demo', '/demo/site'], workRoot: '/demo', notify: {},
+			health: { host: 'Mac', cpus: 4, load: .5, uptime: 4200, memUsed: 1, memTotal: 4, diskUsed: 1, diskTotal: 5 },
+		} })
+		if (file === 'api/answer') answers.push(route.request().postDataJSON())
+		if (file === 'api/pane') return route.fulfill({ json: { text: 'Terminal output', width: 80 } })
+		if (file === 'api/usage') return route.fulfill({ json: {
+			codex: { groups: [{ name: 'Codex', buckets: [{ name: 'Weekly', remainingFraction: .5 }] }] },
 		} })
 		if (file === 'api/chat') return route.fulfill({ json: url.searchParams.has('since')
 			? { unchanged: true } : { revision: 'test', available: true, items, model: 'Opus' } })
@@ -50,6 +63,76 @@ async function smoke(browser, width, height) {
 	await keyboard(true)
 	assert.equal(await chat.evaluate(el => el.scrollTop), before, 'Keep older messages anchored while reading')
 	await keyboard(false)
+
+	// A menu or another tab must never redirect the active draft.
+	const draft = await page.inputValue('#text')
+	const menu = page.getByRole('button', { name: 'Session actions', exact: true })
+	await menu.press('Enter')
+	await page.waitForSelector('#menu-body [data-model-sheet]')
+	await page.keyboard.press('Escape')
+	assert.ok(await menu.evaluate(el => el === document.activeElement))
+	await menu.tap()
+	await page.getByRole('button', { name: 'Terminal keys' }).tap()
+	assert.ok(await page.isVisible('#keys'))
+	await menu.tap()
+	await page.tap('#menu-body [data-toggle-keys]')
+	await page.getByRole('button', { name: 'Open Terminal', exact: true }).tap()
+	await page.waitForFunction(() => document.querySelector('#term').textContent === 'Terminal output')
+	await page.getByRole('button', { name: 'Open Chat', exact: true }).tap()
+	await page.locator('#switcher').getByRole('button', { name: new RegExp(sessions[1].title) }).tap()
+	assert.equal(await page.inputValue('#text'), '')
+	const activeVisible = await page.locator('#switcher [aria-pressed=true]').evaluate(el => {
+		const tab = el.getBoundingClientRect(), strip = el.parentElement.getBoundingClientRect()
+		return tab.left >= strip.left - 1 && tab.right <= strip.right + 1
+	})
+	assert.ok(activeVisible, 'The whole selected tab should fit inside the strip')
+	assert.ok(!await page.isVisible('.subagent-row'))
+	await page.tap('[data-toggle-subagents]')
+	assert.ok(await page.isVisible('.subagent-row'))
+	await page.tap('[data-toggle-subagents]')
+	assert.ok(!await page.isVisible('.subagent-row'))
+	await page.locator('#switcher .tab').first().tap()
+	assert.equal(await page.inputValue('#text'), draft)
+	await page.tap('.back')
+	await page.getByRole('button', { name: 'Filter and sort sessions' }).tap()
+	await page.selectOption('#project-filter', 'site')
+	await page.tap('#phone-filter')
+	assert.equal(await page.locator('#groups .card-open').count(), 2)
+	await page.tap('#phone-filter-summary')
+	assert.equal(await page.locator('#groups .card-open').count(), sessions.length)
+	await page.getByRole('button', { name: 'Actions for Review sidebar layout' }).tap()
+	assert.ok(await page.isVisible('#menu-body [data-menu=close]'))
+	assert.ok(!await page.isVisible('#menu-body [data-menu=kill]'))
+	await page.tap('#menu-body summary')
+	await page.tap('#menu-body [data-menu=kill]')
+	await page.tap('#confirm-cancel')
+	assert.equal(await page.locator('#groups .card-open').count(), sessions.length)
+
+	// A simple permission prompt should stay actionable with the keyboard up.
+	await page.tap('.summary [data-activity=needs-you]')
+	assert.equal(await page.locator('#groups .card-open').count(), 1)
+	await page.tap('#groups .card-open')
+	await page.fill('#text', 'Short draft')
+	await keyboard(true)
+	assert.ok(await page.locator('#prompt-card').evaluate(el => el.scrollHeight <= el.clientHeight + 1))
+	assert.equal(await page.locator('#prompt-card [data-answer]').count(), 3)
+	await page.tap('#prompt-card [data-key="2"]')
+	await keyboard(false)
+	assert.deepEqual(answers, [{ pane: '%2', key: '2', fingerprint: 'test-fingerprint' }])
+	await page.tap('.back')
+	await page.tap('.tabbar [data-action=new]')
+	assert.ok(await page.isVisible('#new-mode'))
+	assert.ok(!await page.isVisible('#new-model-grid'))
+	await page.tap('#new-options summary')
+	await page.tap('#new-model-grid [data-new-pick-model=opus]')
+	assert.match(await page.locator('#new-options summary').textContent(), /Opus/)
+	await page.tap('#new-form [data-close]')
+	await page.tap('.tabbar [data-nav=settings]')
+	await page.waitForSelector('#quotas-wrap .quota-row')
+	assert.match(await page.innerText('#quotas-wrap'), /50% left/)
+	await page.tap('#machines summary')
+	assert.match(await page.innerText('#machines'), /Disk/)
+	assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width)
 	assert.deepEqual(errors, [])
 	await page.close()
 }
@@ -58,6 +141,6 @@ async function smoke(browser, width, height) {
 	const browser = await chromium.launch()
 	try {
 		for (const [width, height] of [[390, 844], [320, 568], [430, 932]]) await smoke(browser, width, height)
-		console.log('Passed phone keyboard and transcript position checks')
+		console.log('Passed phone keyboard, chat, drafts, menus, filters, prompt, new session and machine settings checks')
 	} finally { await browser.close() }
 })().catch(e => { console.error(e); process.exitCode = 1 })

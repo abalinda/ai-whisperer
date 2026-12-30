@@ -980,7 +980,7 @@ function render() {
 	liveEl.querySelector('span').textContent = anySse ? 'LIVE' : 'POLL'
 
 	if (!isDesktop() || !$('sheet-sessions').classList.contains('hidden')) {
-		renderNodeBar(sessions.filter(s => !workspace.closed(s)))
+		if (isDesktop() || S.view === 'list') renderNodeBar(sessions.filter(s => !workspace.closed(s)))
 		renderList(sessions)
 	} else if (S.view === 'list') renderQuickLaunch()
 	if (S.view === 'pane') renderPane(sessions)
@@ -999,10 +999,10 @@ function renderNodeBar(sessions) {
 	bar.classList.remove('hidden')
 	const nodes = NodeManager.all()
 	const totalNeeds = S.nodeFilter === 'all' ? 0 : sessions.filter(isNeeds).length
-	const allPill = `<button class="node-pill ${S.nodeFilter === 'all' ? 'on' : ''}" data-node-filter="all">All${totalNeeds ? `<span class="pill-count">${totalNeeds}</span>` : ''}</button>`
+	const allPill = `<button class="node-pill ${S.nodeFilter === 'all' ? 'on' : ''}" aria-pressed="${S.nodeFilter === 'all'}" data-node-filter="all">All${totalNeeds ? `<span class="pill-count">${totalNeeds}</span>` : ''}</button>`
 	const pills = nodes.map((n) => {
 		const nNeeds = sessions.filter((s) => s.nodeId === n.id && isNeeds(s)).length
-		return `<button class="node-pill ${S.nodeFilter === n.id ? 'on' : ''}" data-node-filter="${esc(n.id)}"><span class="ndot ${n.status}"></span>${esc(NodeManager.displayName(n))}${nNeeds ? `<span class="pill-count">${nNeeds}</span>` : ''}</button>`
+		return `<button class="node-pill ${S.nodeFilter === n.id ? 'on' : ''}" aria-pressed="${S.nodeFilter === n.id}" data-node-filter="${esc(n.id)}"><span class="ndot ${n.status}"></span>${esc(NodeManager.displayName(n))}${nNeeds ? `<span class="pill-count">${nNeeds}</span>` : ''}</button>`
 	})
 	setHtml('node-bar', bar, allPill + pills.join(''))
 }
@@ -1055,6 +1055,7 @@ function renderHarnessButtons(prefix, nodeId) {
 		const id = btn.getAttribute('data-' + prefix + '-harness')
 		btn.classList.toggle('hidden', !ids.includes(id))
 		btn.classList.toggle('on', id === field.value)
+		btn.setAttribute('aria-pressed', id === field.value)
 	}
 	return field.value
 }
@@ -1216,7 +1217,7 @@ function maybeReloadForUpdate(nextBuildId) {
 	toast('whisperer_ updated — reload to see the latest UI')
 }
 
-function card(s, expanded, resume) {
+function card(s, expanded, resume, phoneRow = false) {
 	const status = displayStatus(s)
 	const title = displayTitle(s)
 	const detail = activityText(s, status)
@@ -1224,16 +1225,19 @@ function card(s, expanded, resume) {
 	const source = [resume && 'On desktop', s.transport === 'cmux' && 'cmux', isDesktop() && (workspace.ownerName(s) || 'Open here'), NodeManager.multi() && s.nodeName, harness, s.project].filter(Boolean).join(' · ')
 	const showPrompt = expanded && status === 'needs-you'
 	const context = showPrompt ? promptContext(s.prompt) : ''
+	const pin = phoneRow && s.pinned ? `<span class="pin-mark" role="img" aria-label="Pinned">${ICON.star}</span>` : ''
+	const controls = phoneRow
+		? `<button class="icon-btn row-menu" data-session-menu="${esc(s.key)}" aria-haspopup="dialog" aria-label="Actions for ${esc(title)}"><svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg></button>`
+		: `<button class="close-session" data-hide-session="${esc(s.key)}" title="Close to history" aria-label="Close ${esc(title)} to history">×</button>
+		<button class="star ${s.pinned ? 'on' : ''}" data-pin="${esc(s.session)}" data-node="${esc(s.nodeId)}" aria-label="${s.pinned ? 'Unpin' : 'Pin'} ${esc(title)}">${ICON.star}</button>`
 	return `<div class="card ${status}${S.pane === s.key ? ' active' : ''}${showPrompt ? ' expanded' : ''}">
 		<button class="card-open" data-open="${esc(s.key)}" title="${esc(title)} · ${esc(STATE_LABEL[status])}&#10;${esc(detail)}">
 			<span class="card-line"><span class="state ${status}"><i></i>${STATE_LABEL[status]}</span>
 				<span class="source">${esc(source)}</span><span class="age"></span></span>
-			<span class="card-title">${hasUnread(s) ? '<i class="unread-dot" role="img" aria-label="Unread reply"></i>' : ''}${esc(title)}</span>
+			<span class="card-title">${pin}${hasUnread(s) ? '<i class="unread-dot" role="img" aria-label="Unread reply"></i>' : ''}${esc(title)}</span>
 			<span class="activity">${esc(detail)}</span>
 		</button>
-		<button class="close-session" data-hide-session="${esc(s.key)}" title="Close to history" aria-label="Close ${esc(title)} to history">×</button>
-		<button class="star ${s.pinned ? 'on' : ''}" data-pin="${esc(s.session)}" data-node="${esc(s.nodeId)}" aria-label="${s.pinned ? 'Unpin' : 'Pin'} ${esc(title)}">${ICON.star}</button>
-		${prBadge(s.pr)}${context}
+		${controls}${prBadge(s.pr)}${context}
 	</div>${showPrompt ? quickActions(s) : ''}`
 }
 
@@ -1316,25 +1320,49 @@ function renderList(all) {
 	const scoped = selected ? all.filter((s) => s.nodeId === selected.id) : all
 	const projects = [...new Set(scoped.map((s) => s.project))].sort()
 	if (!projects.includes(S.filter)) S.filter = 'all'
+	const matchesScope = mirror ? scoped.filter(matches) : ordered(scoped.filter(matches))
+	const visible = S.activity ? matchesScope.filter((s) => displayStatus(s) === S.activity) : matchesScope
+	// Keep swipe and tab order up to date while chatting, without rebuilding
+	// an entire hidden board on each machine's activity update.
+	const draw = isDesktop() || S.view === 'list'
+	const rows = [], orderedSessions = []
+	const add = (list, title = '') => {
+		if (!list.length) return
+		orderedSessions.push(...list)
+		if (!draw) return
+		if (title) rows.push({ key: 'heading:' + title, html: `<div class="section"><h2 class="label">${esc(title)}</h2><span class="n">${list.length}</span></div>` })
+		for (const s of list) rows.push({ key: s.key, html: card(s, S.activity === 'needs-you' || (!mirror && S.group === 'status'), mirror && mirror.active === readingKey(s), !isDesktop()), session: s })
+	}
+	if (selected?.status !== 'auth') {
+		if (mirror) add(visible)
+		else if (S.group === 'project') {
+			for (const project of projects) add(visible.filter((s) => s.project === project), project)
+		} else if (S.group === 'status' && !S.activity) {
+			for (const status of ['needs-you', 'working', 'done', 'snoozed', 'running', 'shell', 'offline']) {
+				add(visible.filter((s) => displayStatus(s) === status), STATE_LABEL[status])
+			}
+		} else add(visible)
+	}
+	workspace.setVisible(orderedSessions)
+	if (!draw) return
 	const picker = $('project-filter')
 	setHtml('projects', picker, '<option value="all">All projects</option>' + projects.map((p) => `<option value="${esc(p)}">${esc(p)}</option>`).join(''))
 	if (picker.value !== S.filter) picker.value = S.filter
 	picker.hidden = projects.length < 2
 	$('sidebar-filter').classList.toggle('filtered', Boolean(S.activity || S.filter !== 'all' || S.group !== 'stable'))
-	const matchesScope = mirror ? scoped.filter(matches) : ordered(scoped.filter(matches))
+	const summary = $('phone-filter-summary')
+	const applied = [selected && NodeManager.displayName(selected), S.filter !== 'all' && S.filter, !mirror && S.group !== 'stable' && $('group-by').selectedOptions[0]?.text].filter(Boolean).join(' · ')
+	summary.hidden = !applied
+	if (applied) {
+		summary.textContent = applied + '  ×'
+		summary.setAttribute('aria-label', 'Clear filters, ' + applied)
+	}
 	for (const button of document.querySelectorAll('.summary [data-activity]')) {
 		const status = button.dataset.activity
 		const count = matchesScope.filter((s) => displayStatus(s) === status).length
 		button.querySelector('b').textContent = count
 		button.setAttribute('aria-pressed', S.activity === status)
 		button.disabled = !count && S.activity !== status
-	}
-	const visible = S.activity ? matchesScope.filter((s) => displayStatus(s) === S.activity) : matchesScope
-	const rows = []
-	const add = (list, title = '') => {
-		if (!list.length) return
-		if (title) rows.push({ key: 'heading:' + title, html: `<div class="section"><h2 class="label">${esc(title)}</h2><span class="n">${list.length}</span></div>` })
-		for (const s of list) rows.push({ key: s.key, html: card(s, S.activity === 'needs-you' || (!mirror && S.group === 'status'), mirror && mirror.active === readingKey(s)), session: s })
 	}
 	let empty
 	if (selected?.status === 'auth') {
@@ -1344,19 +1372,10 @@ function renderList(all) {
 	} else if (!scoped.length && mirror) empty = 'No sessions available here. Check connected machines or choose All sessions.'
 	else if (!scoped.length) empty = 'No sessions yet. Start a new session with +.'
 	else if (!visible.length) empty = 'No matching sessions.'
-	else if (mirror) add(visible)
-	else if (S.group === 'project') {
-		for (const project of projects) add(visible.filter((s) => s.project === project), project)
-	} else if (S.group === 'status' && !S.activity) {
-		for (const status of ['needs-you', 'working', 'done', 'snoozed', 'running', 'shell', 'offline']) {
-			add(visible.filter((s) => displayStatus(s) === status), STATE_LABEL[status])
-		}
-	} else add(visible)
 	if (empty) {
 		const clear = S.query || S.filter !== 'all' || S.activity || S.nodeFilter !== 'all'
 		rows.push({ key: 'empty', html: `<div class="empty">${empty}${clear ? '<br><br><button type="button" class="btn small" data-clear-filters>Clear filters</button>' : ''}</div>` })
 	}
-	workspace.setVisible(rows.filter(row => row.session).map(row => row.session))
 	renderRows(rows)
 	renderQuickLaunch()
 }
@@ -1377,6 +1396,13 @@ function rootLabel(workRoot) {
 	return (workRoot || '').split('/').filter(Boolean).pop() || '~'
 }
 
+function selectLaunchAgent(next) {
+	if (S.launch.harness === next) return
+	S.launch.harness = next
+	S.launch.model = ''
+	S.launch.effort = ''
+}
+
 function shortFolder(dir, workRoot) {
 	if (!dir || dir === workRoot) return rootLabel(workRoot)
 	return workRoot && dir.startsWith(`${workRoot}/`) ? dir.slice(workRoot.length + 1) : dir.split('/').pop() || dir
@@ -1392,8 +1418,11 @@ $('quick-launch').addEventListener('change', ({target}) => {
 	} else if (target.matches('[data-ql-folder]')) {
 		if (!NodeManager.get(launchNodeId())?.state?.folders?.includes(target.value)) return
 		S.launch.folder = target.value
+	} else if (target.matches('[data-ql-agent]')) {
+		if (!availableHarnesses(launchNodeId()).includes(target.value)) return
+		selectLaunchAgent(target.value)
 	} else return
-	const selector = target.matches('[data-ql-node]') ? '[data-ql-node]' : '[data-ql-folder]'
+	const selector = ['[data-ql-node]', '[data-ql-agent]', '[data-ql-folder]'].find(key => target.matches(key))
 	renderQuickLaunch()
 	if (isFinePointer()) $('quick-launch').querySelector(selector)?.focus({preventScroll:true})
 })
@@ -1404,6 +1433,12 @@ function renderQuickLaunch() {
 	const nodeId = launchNodeId()
 	const node = NodeManager.nodes.get(nodeId)
 	const st = node?.state
+	const harness = activeLaunchHarness(nodeId)
+	const destination = !isDesktop() && node && st ? `Ask ${HARNESS_NAMES[harness]} on ${NodeManager.displayName(node)}…` : 'Start a session…'
+	if ($('ask-input').placeholder !== destination) {
+		$('ask-input').placeholder = destination
+		$('ask-input').setAttribute('aria-label', destination)
+	}
 	const chev = '<svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>'
 	// Keep the full native select over the pill. Its selected label determines
 	// the width, so a long worktree elsewhere in the menu cannot widen the bar.
@@ -1420,7 +1455,6 @@ function renderQuickLaunch() {
 	if (!st) return setHtml('quick-launch', bar, machinePill)
 	const folders = st.folders || []
 	const folder = S.launch.folder && folders.includes(S.launch.folder) ? S.launch.folder : folders.includes(st.lastFolder) ? st.lastFolder : folders[0] || ''
-	const harness = activeLaunchHarness(nodeId)
 	const hInfo = harnessInfo(nodeId, harness)
 	const catalog = hInfo?.catalog || DEFAULT_CLAUDE_CATALOG
 	const defaults = harness === 'codex' ? hInfo.defaults : harness === 'agy' ? hInfo?.defaults || { label: 'Neon', effort: 'high' } : st.defaultModel || { model: 'Default', effort: 'default' }
@@ -1438,14 +1472,19 @@ function renderQuickLaunch() {
 	const pills = []
 	if (machinePill) pills.push(machinePill)
 	const ids = availableHarnesses(nodeId)
-	if (ids.length > 1) {
-		const choices = ids.map((id) => `<button type="button" class="${harness === id ? 'on ' + id : ''}" data-ql-harness="${id}">${HARNESS_NAMES[id]}</button>`)
+	if (ids.length === 1 && !isDesktop()) {
+		pills.push(`<span class="ql-pill"><strong>${HARNESS_NAMES[harness]}</strong></span>`)
+	} else if (ids.length > 1 && !isDesktop()) {
+		pills.push(picker('agent', 'Agent', harness, ids.map(id => [id, HARNESS_NAMES[id]])))
+	} else if (ids.length > 1) {
+		const choices = ids.map((id) => `<button type="button" class="${harness === id ? 'on ' + id : ''}" aria-pressed="${harness === id}" data-ql-harness="${id}">${HARNESS_NAMES[id]}</button>`)
 		pills.push(`<span class="ql-harness" role="group" aria-label="Harness">${choices.join('')}</span>`)
 	}
 	if (folders.length) {
 		pills.push(picker('folder', 'Working folder', folder, folders.map(dir => [dir, shortFolder(dir, st.workRoot)])))
 	}
-	pills.push(`<button type="button" class="ql-pill ${hasOverride ? 'accent' : ''}" data-ql-model><strong>${esc(modelText)}${effortText ? ` · ${esc(EFFORT_SHORT[effortText] || effortText)}` : ''}</strong>${chev}</button>`)
+	const modelLabel = modelText + (effortText ? ' · ' + (EFFORT_SHORT[effortText] || effortText) : '')
+	pills.push(`<button type="button" class="ql-pill ${hasOverride ? 'accent' : ''}" data-ql-model aria-label="Model and effort, ${esc(modelLabel)}"><strong>${esc(isDesktop() || hasOverride ? modelLabel : modelText)}</strong>${chev}</button>`)
 	setHtml('quick-launch', bar, pills.join(''))
 }
 
@@ -1456,8 +1495,13 @@ function renderPane(sessions = allSessions()) {
 	const list = isDesktop() ? [] : workspace.list()
 	const dock = $('switcher-dock')
 	if (dock) dock.classList.toggle('empty', list.length < 2)
-	setHtml('switcher', $('switcher'), list.map((t) => `<button class="tab ${displayStatus(t)} ${t.key === S.pane ? 'on' : ''}" data-open="${esc(t.key)}"><i></i>${esc(short(displayTitle(t), 20))}</button>`).join(''))
+	const switcher = $('switcher')
+	setHtml('switcher', switcher, list.map(t => {
+		const label = [displayTitle(t), NodeManager.multi() && t.nodeName, STATE_LABEL[displayStatus(t)]].filter(Boolean).join(' · ')
+		return `<button class="tab ${displayStatus(t)} ${t.key === S.pane ? 'on' : ''}" aria-pressed="${t.key === S.pane}" aria-label="${esc(label)}" data-open="${esc(t.key)}"><i></i><span>${esc(displayTitle(t))}</span></button>`
+	}).join(''))
 	if (!s) {
+		$('phone-mode').classList.add('hidden')
 		workspace.suspend()
 		const parsed = parsePaneKey(S.pane)
 		const node = NodeManager.nodes.get(parsed?.nodeId)
@@ -1499,18 +1543,25 @@ function renderPane(sessions = allSessions()) {
 	const costBit = typeof s.costUsd === 'number' && s.costUsd > 0 ? ` · $${s.costUsd.toFixed(2)}` : ''
 	$('composer').querySelector('.attach').classList.toggle('hidden', s.harness === 'shell')
 	const status = displayStatus(s)
+	const phoneMode = $('phone-mode')
+	phoneMode.classList.toggle('hidden', isDesktop() || !hasChat(s))
+	phoneMode.dataset.mode = mode === 'chat' ? 'terminal' : 'chat'
+	phoneMode.setAttribute('aria-label', mode === 'chat' ? 'Open Terminal' : 'Open Chat')
 	const paneTags = [hTag, nodeTag, agentBadge(s), prBadge(s.pr)].filter(Boolean).join('')
+	const mobileSource = [NodeManager.multi() && s.nodeName, HARNESS_NAMES[s.harness], s.project].filter(Boolean).join(' · ')
 	setHtml(
 		'pane-info',
 		$('pane-info'),
-		`<div class="card-head"><span class="name ${hasRealTitle ? 'titled' : ''}">${esc(title)}</span><span class="state ${status}" title="${STATE_LABEL[status]}"><i></i>${STATE_LABEL[status]}</span></div>
+		!isDesktop() ? `<div class="name titled" title="${esc(title)}">${esc(title)}</div>
+		<div class="phone-source"><span class="state ${status}"><i></i>${STATE_LABEL[status]}</span><span>${esc(mobileSource)}</span></div>`
+		: `<div class="card-head"><span class="name ${hasRealTitle ? 'titled' : ''}">${esc(title)}</span><span class="state ${status}" title="${STATE_LABEL[status]}"><i></i>${STATE_LABEL[status]}</span></div>
 		<div class="meta pane-sub">${paneTags}${ICON.branch}<span>${esc(s.project)}${s.branch ? ` · ${esc(s.branch)}` : ''}${costBit}</span>${cTag}<span>· ${esc(what)}</span></div>`,
 	)
 	const lw = $('live-work-bar')
 	if (lw) {
-		const showLive = status === 'working' && s.status === 'working' && Boolean(s.note)
+		const showLive = status === 'working' && s.status === 'working' && (Boolean(s.note) || !isDesktop())
 		lw.classList.toggle('hidden', !showLive)
-		setHtml('live-work-bar', lw, showLive ? `<span class="dots"><i></i><i></i><i></i></span><span class="lw-text">${esc(s.note)}</span>` : '')
+		setHtml('live-work-bar', lw, showLive ? `<span class="dots"><i></i><i></i><i></i></span><span class="lw-text">${esc(s.note || 'Working')}</span>${isDesktop() ? '' : stopButton()}` : '')
 	}
 	renderSubagentsBar(s)
 	$('chat-wrap').classList.toggle('hidden', mode !== 'chat')
@@ -1518,7 +1569,7 @@ function renderPane(sessions = allSessions()) {
 	workspace.sync(s, mode, sessions)
 	if (workspace.live() && hasUnread(s)) markLatestRead()
 	$('keys').classList.toggle('hidden', !settings.keys && !(s.harness === 'codex' && s.status === 'needs-you'))
-	setHtml('composer-bar', $('composer-bar'), workspace.live() ? '' : composerBarHtml(s))
+	setHtml('composer-bar', $('composer-bar'), workspace.live() || !isDesktop() ? '' : composerBarHtml(s))
 	if (mode === 'chat') renderChat(s)
 	const p = s.status === 'needs-you' && status !== 'offline' ? s.prompt : null
 	const permission = permissionOptions(p)
@@ -1527,12 +1578,12 @@ function renderPane(sessions = allSessions()) {
 		$('prompt-card'),
 		p
 			? `<div class="prompt"><div class="q">${esc(p.question || s.note)}</div>${promptContext(p)}
-		<div class="options">${p.options.map((o) => {
+		<div class="options${permission ? ' confirmation' : ''}">${p.options.map((o) => {
 			const isDanger = o.style === 'danger' || permission?.deny === o
 			const cls = isDanger ? 'danger' : permission?.allow === o ? 'primary' : ''
 			return `<button class="btn ${cls}" data-answer="${esc(s.key)}" data-key="${esc(o.key)}" data-fp="${esc(p.fingerprint)}"><b>${esc(o.key)}</b>${esc(o.label)}</button>`
 		}).join('')}
-		<button class="btn" data-answer="${esc(s.key)}" data-key="esc" data-fp="${esc(p.fingerprint)}">Esc · cancel</button></div></div>`
+		<button class="btn" data-answer="${esc(s.key)}" data-key="esc" data-fp="${esc(p.fingerprint)}">${isDesktop() ? 'Esc · cancel' : 'Cancel'}</button></div></div>`
 			: '',
 	)
 	const qb = $('bang-queue')
@@ -1554,7 +1605,7 @@ function renderPane(sessions = allSessions()) {
 	}
 	const active = $('switcher').querySelector('.tab.on')
 	if (active && S.html.scrolledTo !== S.pane) {
-		active.scrollIntoView({ inline: 'center', block: 'nearest' })
+		switcher.scrollLeft = active.offsetLeft - (switcher.clientWidth - active.offsetWidth) / 2
 		S.html.scrolledTo = S.pane
 	}
 }
@@ -1658,7 +1709,11 @@ async function readPane(request) {
 
 // ---------- thumb-zone session action strip, staged model/effort sheet, slash palette
 
-function composerBarHtml(s) {
+function stopButton() {
+	return '<button type="button" class="action-btn stop-btn" data-key-press="esc" title="Interrupt session (Esc)">■ Stop</button>'
+}
+
+function composerBarHtml(s, inMenu = false) {
 	const items = []
 	if (s.transport === 'cmux') items.push('<span class="model-chip">cmux</span>')
 	const isClaude = s.transport !== 'cmux' && s.harness !== 'codex' && s.status !== 'shell' && (s.status !== 'running' || Boolean(S.model?.model || s.model))
@@ -1666,21 +1721,21 @@ function composerBarHtml(s) {
 		const chip = modelChip(s)
 		if (chip) items.push(chip)
 	}
-	if (s.status === 'working') {
-		items.push(`<button type="button" class="action-btn stop-btn" data-key-press="esc" title="Interrupt session (Esc)">■ Stop</button>`)
+	if (s.status === 'working' && !inMenu) {
+		items.push(stopButton())
 	} else if (s.status === 'done' && isClaude) {
-		items.push(`<button type="button" class="action-btn" data-key-press="stab" title="Cycle permission mode (Shift+Tab)">⇧Tab</button>`)
+		items.push(`<button type="button" class="action-btn" data-key-press="stab" title="Cycle permission mode (Shift+Tab)">${inMenu ? 'Cycle permissions' : '⇧Tab'}</button>`)
 	}
 	if (isClaude) {
-		items.push(`<button type="button" class="action-btn" data-slash-sheet aria-label="Slash commands">/</button>`)
+		items.push(`<button type="button" class="action-btn" data-slash-sheet aria-label="Slash commands">${inMenu ? '/ Commands' : '/'}</button>`)
 	}
 	const mode = paneMode()
-	if (hasChat(s)) {
+	if (hasChat(s) && !inMenu) {
 		const nextMode = mode === 'chat' ? 'terminal' : 'chat'
 		items.push(`<button type="button" class="action-btn" data-mode="${nextMode}">${mode === 'chat' ? 'Term' : 'Chat'}</button>`)
 	}
-	items.push(`<button type="button" class="action-btn ${settings.keys ? 'on' : ''}" data-toggle-keys aria-label="Terminal keys">Keys</button>`)
-	items.push(`<button type="button" class="action-btn" data-pane-menu aria-label="More session actions"><svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg></button>`)
+	items.push(`<button type="button" class="action-btn ${settings.keys ? 'on' : ''}" data-toggle-keys aria-pressed="${settings.keys}" aria-label="Terminal keys">${inMenu ? 'Terminal keys' : 'Keys'}</button>`)
+	if (!inMenu) items.push(`<button type="button" class="action-btn" data-pane-menu aria-label="More session actions"><svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg></button>`)
 	return items.join('')
 }
 
@@ -2040,7 +2095,7 @@ function renderSubagentsBar(s) {
 	const running = list.filter((a) => a.status === 'running')
 	const doneCount = list.length - running.length
 	const manual = S.subagentsOpen.get(s.key)
-	const open = manual !== undefined ? manual : running.length > 0
+	const open = manual !== undefined ? manual : isDesktop() && running.length > 0
 	const summaryParts = []
 	if (running.length) summaryParts.push(`${running.length} active agent${running.length > 1 ? 's' : ''}`)
 	if (doneCount) summaryParts.push(running.length ? `${doneCount} done` : `${doneCount} subagent${doneCount > 1 ? 's' : ''} · done`)
@@ -2220,6 +2275,18 @@ function loadConversation(s) {
 	renderedTranscript = ''
 }
 
+// Remember the edge *before* the composer or keyboard takes space. Measuring
+// only after resize mistakes the keyboard's height for a user scrolling up.
+let chatHeight = 0
+new ResizeObserver(() => {
+	const el = $('chat')
+	const previous = chatHeight
+	chatHeight = el.clientHeight
+	if (chatHeight && chatHeight < previous && !isDesktop() && el.scrollHeight - el.scrollTop - previous < 70) {
+		el.scrollTop = el.scrollHeight
+	}
+}).observe($('chat'))
+
 function renderChat(s) {
 	const chat = $('chat')
 	const items = S.chat?.items
@@ -2267,7 +2334,7 @@ $('chat').addEventListener(
 )
 $('jump-bottom')?.addEventListener('click', () => {
 	const chat = $('chat')
-	chat.scrollTo({ top: chat.scrollHeight, behavior: 'smooth' })
+	chat.scrollTo({ top: chat.scrollHeight, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' })
 	$('jump-bottom').classList.add('hidden')
 })
 
@@ -2363,7 +2430,10 @@ function sizeTerminal(cols = S.termCols) {
 	}
 }
 
-desktopLayout.addEventListener('change', () => { if (S.authed) render() })
+desktopLayout.addEventListener('change', () => {
+	if (isDesktop()) $('new-options').open = true
+	if (S.authed) render()
+})
 window.addEventListener('resize', () => {
 	if (S.view === 'pane' && paneMode() === 'terminal' && !workspace.live()) sizeTerminal()
 })
@@ -2817,6 +2887,7 @@ document.addEventListener('click', async (e) => {
 	}
 	const t = e.target.closest('button, [data-open]')
 	if (!t) return
+	if (t.dataset.sessionMenu) return openSessionMenu(t.dataset.sessionMenu, t)
 	if (t.dataset.mic && e.detail === 0) return startVoice($(t.dataset.mic), t)
 	if (t.dataset.command) return workspace.command(t.dataset.command)
 	if (t.dataset.split) return workspace.addSplit(t.dataset.split).catch(error => toast(error.message))
@@ -2832,9 +2903,7 @@ document.addEventListener('click', async (e) => {
 	if (t.dataset.toggleSubagents !== undefined) {
 		const s = byKey(S.pane)
 		if (!s) return
-		const running = (s.subagents || []).some((a) => a.status === 'running')
-		const cur = S.subagentsOpen.has(s.key) ? S.subagentsOpen.get(s.key) : running
-		S.subagentsOpen.set(s.key, !cur)
+		S.subagentsOpen.set(s.key, t.getAttribute('aria-expanded') !== 'true')
 		return renderSubagentsBar(s)
 	}
 	if (t.dataset.openSubagent) {
@@ -2873,11 +2942,7 @@ document.addEventListener('click', async (e) => {
 	if (t.dataset.paneMenu !== undefined) return openSessionMenu(S.pane, t)
 	if (t.dataset.qlHarness) {
 		const next = t.dataset.qlHarness
-		if (S.launch.harness !== next) {
-			S.launch.harness = next
-			S.launch.model = ''
-			S.launch.effort = ''
-		}
+		selectLaunchAgent(next)
 		toast(`Harness: ${HARNESS_NAMES[next]}`)
 		return renderQuickLaunch()
 	}
@@ -2956,10 +3021,13 @@ document.addEventListener('click', async (e) => {
 	if (t.dataset.action === 'new') return openNewSheet()
 	if (t.dataset.clearFilters !== undefined || t.dataset.mobileSpace !== undefined) {
 		if (t.dataset.mobileSpace !== undefined) mobileSpace = t.dataset.mobileSpace
-		S.query = ''
+		if (t.id === 'phone-filter-summary') {
+			S.group = $('group-by').value = 'stable'
+		} else {
+			S.query = $('search').value = ''
+			S.activity = null
+		}
 		S.filter = S.nodeFilter = 'all'
-		S.activity = null
-		$('search').value = ''
 		$('list').querySelector('.scroll').scrollTop = 0
 		return render()
 	}
@@ -3244,18 +3312,22 @@ function autoGrow(el) {
 $('keys').innerHTML = KEY_BUTTONS.map(([key, text]) => `<button type="button" class="btn small" data-key-press="${key}">${text}</button>`).join('')
 $('keys').classList.toggle('hidden', !settings.keys)
 
-// Keyboard-aware layout for Android Chrome (interactive-widget=resizes-content).
+// Chrome may resize the layout. Safari resizes only the visual viewport.
 if (window.visualViewport && matchMedia('(pointer: coarse)').matches) {
 	let baseHeight = window.innerHeight
+	let baseWidth = window.innerWidth
 	window.visualViewport.addEventListener('resize', () => {
-		const vh = window.visualViewport.height
-		if (vh > baseHeight) baseHeight = vh
+		const { height: vh, scale } = window.visualViewport
+		if (scale !== 1) return
+		if (window.innerWidth !== baseWidth) {
+			baseWidth = window.innerWidth
+			baseHeight = window.innerHeight
+		}
+		baseHeight = Math.max(baseHeight, vh)
 		const kbOpen = baseHeight - vh > 150
 		document.body.classList.toggle('kb-open', kbOpen)
-		if (kbOpen && S.view === 'pane') {
-			const chat = $('chat')
-			if (chat && chat.scrollHeight - (chat.scrollTop + chat.clientHeight) < 220) chat.scrollTop = chat.scrollHeight
-		}
+		if (kbOpen) document.body.style.setProperty('--phone-height', vh + 'px')
+		else document.body.style.removeProperty('--phone-height')
 	})
 }
 
@@ -3306,6 +3378,7 @@ function renderNewModelPickers() {
 			.map((e) => `<button type="button" class="${chosenEffort === e ? 'on' : ''}" data-new-pick-effort="${esc(e)}">${esc(EFFORT_SHORT[e] || e)}</button>`)
 			.join('')
 	}
+	$('new-options-value').textContent = [selFam?.label || 'Default', $('new-effort').value].filter(Boolean).join(' · ')
 }
 
 let resumeRequest = 0
@@ -3420,7 +3493,9 @@ function openNewSheet() {
 	}
 	populateNewForNode($('new-node').value || 'primary', true)
 	if (source && [...$('new-folder').options].some(o => o.value === source.folder)) $('new-folder').value = source.folder
+	$('new-options').open = isDesktop()
 	$('sheet-new').classList.remove('hidden')
+	$('sheet-new').querySelector('.sheet-body').scrollTop = 0
 	// Do not auto-pop the mobile keyboard over the model/folder pickers.
 	if (!matchMedia('(pointer: coarse)').matches) setTimeout(() => $('new-prompt').focus(), 50)
 }
@@ -3506,8 +3581,9 @@ function restoreSessionMenuFocus(menu) {
 	if (!menu || topOpenSheet()) return
 	let trigger = menu.trigger
 	if (!trigger.isConnected) {
-		if (trigger.matches('.card-open')) {
-			trigger = sessionGroups.querySelector(`.card-open[data-open="${CSS.escape(menu.key)}"]`)
+		if (trigger.matches('.card-open, [data-session-menu]')) {
+			const attr = trigger.matches('.card-open') ? 'data-open' : 'data-session-menu'
+			trigger = sessionGroups.querySelector(`[${attr}="${CSS.escape(menu.key)}"]`)
 		} else {
 			trigger = S.pane === menu.key ? document.querySelector('[data-pane-menu]') : null
 		}
@@ -3521,27 +3597,34 @@ function openSessionMenu(key, trigger) {
 	if (topOpenSheet()) return false
 	const s = byKey(key)
 	if (!s) return false
-	sessionMenu = { key: s.key, trigger }
+	sessionMenu = { key: s.key, identity: readingKey(s), trigger }
+	const phone = !isDesktop()
+	const inPane = phone && S.pane === key
+	const details = [s.transport === 'cmux' && 'cmux', HARNESS_NAMES[s.harness], s.project, s.branch, typeof s.costUsd === 'number' && s.costUsd > 0 && '$' + s.costUsd.toFixed(2)].filter(Boolean)
 	const item = (action, text, cls = '') => s.transport === 'cmux' && ['handoff','rename','fit','release','kill'].includes(action) ? '' : `<button class="menu-item ${cls}" data-menu="${action}">${text}</button>`
-	sessionMenuBody.innerHTML = `<h2 class="label" id="session-menu-title">${esc(label(s))}${NodeManager.multi() ? ` · ${esc(s.nodeName)}` : ''}</h2>
+	const close = item('close', 'Close to history')
+	const cancel = `<button class="btn" data-close>${phone ? 'Done' : 'Close'}</button>`
+	const snooze = s.snoozedUntil ? item('unsnooze', 'Stop snoozing') : item('snooze30', 'Snooze for 30 minutes') + item('snooze120', 'Snooze for 2 hours')
+	const terminal = item('fit', 'Fit the terminal to this screen') + item('release', 'Give the size back to the laptop') + item('kill', 'End this session', 'danger')
+	sessionMenuBody.innerHTML = `${phone ? cancel : ''}<h2 class="label" id="session-menu-title">${esc(label(s))}${NodeManager.multi() ? ` · ${esc(s.nodeName)}` : ''}</h2>
 		${s.title ? `<div class="menu-task">${esc(s.title)}</div>` : ''}
-		${item('close', 'Close to history')}
+		${phone ? `<div class="menu-meta">${esc(details.join(' · '))} ${ctxBadge(s)} ${prBadge(s.pr)}</div>` : ''}
+		${inPane ? `<div class="menu-tools">${composerBarHtml(s, true)}</div>` : ''}
+		${phone ? '' : close}
 		${item('handoff', 'Hand off to another machine…')}
 		${item('pin', s.pinned ? 'Unpin' : 'Pin to the top')}
-		${s.snoozedUntil ? item('unsnooze', 'Stop snoozing') : item('snooze30', 'Snooze for 30 minutes') + item('snooze120', 'Snooze for 2 hours')}
+		${phone ? '' : snooze}
 		${item('rename', 'Rename')}
-		${item('fit', 'Fit the terminal to this screen')}
-		${item('release', 'Give the size back to the laptop')}
-		${item('kill', 'End this session', 'danger')}
-		<div class="actions"><button class="btn" data-close>Close</button></div>`
+		${phone ? `${close}<details><summary>More actions</summary>${snooze}${terminal}</details>` : `${terminal}<div class="actions">${cancel}</div>`}`
 	$('sheet-menu').classList.remove('hidden')
+	sessionMenuBody.scrollTop = 0
 	sessionMenuBody.querySelector('button').focus({ preventScroll: true })
 	return true
 }
 
 sessionMenuBody.addEventListener('keydown', (e) => {
 	if (e.key !== 'Tab') return
-	const buttons = sessionMenuBody.querySelectorAll('button')
+	const buttons = [...sessionMenuBody.querySelectorAll('button, a[href], summary')].filter(el => el.getClientRects().length)
 	const first = buttons[0]
 	const last = buttons[buttons.length - 1]
 	if (e.shiftKey && e.target === first) {
@@ -3555,11 +3638,16 @@ sessionMenuBody.addEventListener('keydown', (e) => {
 
 sessionMenuBody.addEventListener('click', async (e) => {
 	const action = e.target.closest('[data-menu]')?.dataset.menu
-	if (!action) return
+	const tool = e.target.closest('.menu-tools button')
+	if (!action && !tool) return
 	const menu = sessionMenu
 	const s = byKey(menu?.key)
 	closeSheet($('sheet-menu'))
-	if (!s) return toast('This session is no longer available.')
+	if (!s || readingKey(s) !== menu.identity || (tool && S.pane !== menu.key)) {
+		e.stopPropagation()
+		return toast('This session is no longer available.')
+	}
+	if (tool) return // Use the same delegated actions as the desktop composer.
 	try {
 		if (action === 'close') return workspace.close(s)
 		if (action === 'handoff') {
@@ -4779,7 +4867,7 @@ async function renderSettings() {
 			${voiceSettings()}
 			${toggle('voice-autosend', 'Send after speaking', 'Sends 2 seconds after you stop, unless you tap Edit.', settings.autoSend)}
 			<div class="setting"><div class="txt">Language<small>A fixed language is faster and more accurate than detection.</small></div><select id="voice-lang">${LANGS.map(([v, t]) => `<option value="${v}" ${settings.lang === v ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
-			<div class="setting"><div class="txt">Commands<small>“yes” / “no” / “option two”, “stop”, “use opus high”, “fable max”, “set effort to xhigh”, “compact”, “clear”, “terminal” / “chat”, “next” / “previous” / “back”, “open &lt;name&gt;”, “show server”, “on server &lt;prompt&gt;”.</small></div></div>
+			<div class="setting"><details class="txt"><summary>Voice commands</summary><small>“yes” / “no” / “option two”, “stop”, “use opus high”, “fable max”, “set effort to xhigh”, “compact”, “clear”, “terminal” / “chat”, “next” / “previous” / “back”, “open &lt;name&gt;”, “show server”, “on server &lt;prompt&gt;”.</small></details></div>
 		</div>
 		<div class="section"><h2 class="label">App</h2></div>
 		<div class="group">
@@ -4898,24 +4986,27 @@ function renderMachines() {
 				   ${bar('RAM', h.memUsed, h.memTotal, `${gb(h.memUsed)} of ${gb(h.memTotal)} GB`)}
 				   ${bar('Disk', h.diskUsed, h.diskTotal, `${gb(h.diskUsed)} of ${gb(h.diskTotal)} GB`)}`
 				: ''
-			return `<div class="group">
-				<div class="setting"><div class="txt">
-					<div class="machine-head">
-						<span class="ndot ${node.status}"></span>
-						<b>${esc(NodeManager.displayName(node))}</b>
-						<span class="role-tag">${esc(node.state?.node?.role || node.role || 'dev')}</span>
-						<span class="mono" style="margin-left:auto;font-size:11px;color:var(--muted)">${statusText[node.status] || node.status}${node.sseConnected ? ' · SSE' : ''}</span>
-					</div>
-					<small>${sub}${!node.primary && h ? ` · ${esc(node.url)}` : ''}</small>
-					${codexLabel ? `<small>${codexLabel}</small>` : ''}
-					${node.state?.defaultMode === 'full' ? '<small>New sessions · Claude Auto · Codex &amp; agy Full Access</small>' : ''}
-					${actions}
-				</div></div>
-				${bars}
-			</div>`
+			const name = `<span class="ndot ${node.status}"></span><b>${esc(NodeManager.displayName(node))}</b>
+				<span class="role-tag">${esc(node.state?.node?.role || node.role || 'dev')}</span>`
+			const status = statusText[node.status] || node.status
+			const info = `<small>${sub}${!node.primary && h ? ` · ${esc(node.url)}` : ''}</small>
+				${codexLabel ? `<small>${codexLabel}</small>` : ''}
+				${node.state?.defaultMode === 'full' ? '<small>New sessions · Claude Auto · Codex &amp; agy Full Access</small>' : ''}
+				${actions}`
+			if (!isDesktop()) return `<details class="group" data-machine="${esc(node.id)}" ${node.status === 'auth' ? 'open' : ''}>
+				<summary class="machine-head">${name}<span class="machine-status">${esc(status)}</span>${ICON.chevron}</summary>
+				<div class="setting"><div class="txt">${info}</div></div>${bars}
+			</details>`
+			return `<div class="group"><div class="setting"><div class="txt">
+				<div class="machine-head">${name}<span class="mono" style="margin-left:auto;font-size:11px;color:var(--muted)">${esc(status)}${node.sseConnected ? ' · SSE' : ''}</span></div>
+				${info}
+			</div></div>${bars}</div>`
 		})
 		.join('')
+	if (S.html.machines === html) return
+	const open = new Set([...el.querySelectorAll('[data-machine][open]')].map(row => row.dataset.machine))
 	setHtml('machines', el, html)
+	for (const row of el.querySelectorAll('[data-machine]')) if (open.has(row.dataset.machine)) row.open = true
 }
 
 $('settings-body').addEventListener('click', async (e) => {
