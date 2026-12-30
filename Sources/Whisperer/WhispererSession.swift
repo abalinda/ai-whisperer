@@ -152,7 +152,6 @@ struct WhispererTab: Equatable {
     var workspaceDigit: Int? = nil
     var pinned = false
     var focusedInWorkspace = false
-    var nativeIndex = 0
 
     func currentSession(in sessions: [WhispererSession]) -> WhispererSession? {
         if (link?.node ?? "mac") == "mac", let localTTY,
@@ -191,7 +190,6 @@ struct WhispererTree {
         var pinned: Bool { allRows.first?.tab?.pinned == true }
         var workspaceDigit: Int? { allRows.first?.tab?.workspaceDigit }
         var stableWorkspaceID: UUID? { allRows.first?.tab?.stableWorkspaceID }
-        var nativeIndex: Int? { allRows.first?.tab?.nativeIndex }
 
         func label(for leaf: Leaf) -> String {
             let matches = allRows.filter { $0.title == leaf.title }
@@ -339,7 +337,7 @@ enum WhispererAction {
     case newWorkspace(WhispererRoute)
     case newTab(WhispererTree.Group)
     case focus(WhispererTab)
-    case attach(WhispererSession, UUID?)
+    case attach(WhispererSession, WhispererTree.Group)
     case reorder(WhispererTab, WhispererTab, Bool)
     case moveWorkspace(UUID, UUID, Bool)
     case moveAdjacent(UUID, Int)

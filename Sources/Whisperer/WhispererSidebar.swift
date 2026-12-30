@@ -285,7 +285,7 @@ struct WhispererSidebar: View {
                             .font(.caption2).foregroundStyle(.secondary).padding(.leading, 37).padding(.top, 3)
                     }
                     let peers = group.peers(of: leaf)
-                    WhispererSessionRow(row: leaf, label: group.label(for: leaf), workspaceID: group.workspaceID,
+                    WhispererSessionRow(row: leaf, label: group.label(for: leaf), group: group,
                                          surfacePrefix: surfacePrefix, onAction: onAction, peers: peers, move: { source, target in
                         move(source, onto: target, in: group)
                     })
@@ -311,9 +311,9 @@ struct WhispererSidebar: View {
                       before: Bool? = nil) -> Bool {
         guard let order = group.moved(id, onto: target, before: before) else { return false }
         if let tab = target.tab {
-            guard let source = group.allRows.first(where: { $0.id == id })?.tab else { return false }
-            let above = order.firstIndex(of: id)! < order.firstIndex(of: target.id)!
-            onAction(.reorder(source, tab, above))
+            guard let source = group.allRows.first(where: { $0.id == id })?.tab,
+                  let from = order.firstIndex(of: id), let to = order.firstIndex(of: target.id) else { return false }
+            onAction(.reorder(source, tab, from < to))
         } else {
             let existing = detachedOrder.split(separator: "\n").map(String.init)
             let replaced = Set(order)
@@ -326,7 +326,7 @@ struct WhispererSidebar: View {
 private struct WhispererSessionRow: View {
     let row: WhispererTree.Leaf
     let label: String
-    let workspaceID: UUID?
+    let group: WhispererTree.Group
     let surfacePrefix: String
     let onAction: (WhispererAction) -> Void
     let peers: [WhispererTree.Leaf]
@@ -348,7 +348,7 @@ private struct WhispererSessionRow: View {
         let state = status
         Button {
             if let tab = row.tab { onAction(.focus(tab)) }
-            else if let session = row.session { onAction(.attach(session, workspaceID)) }
+            else if let session = row.session { onAction(.attach(session, group)) }
         } label: {
             HStack(spacing: 6) {
                 Image(systemName: state.0).foregroundStyle(state.1).frame(width: 14)

@@ -148,7 +148,7 @@ extension Workspace {
 
 extension TabManager {
     func whispererTabs(numbered: [UUID: Int] = [:]) -> [WhispererTab] {
-        tabs.enumerated().flatMap { nativeIndex, workspace -> [WhispererTab] in
+        tabs.flatMap { workspace -> [WhispererTab] in
             let digit = numbered[workspace.id].flatMap {
                 WorkspaceShortcutMapper.digitForWorkspace(at: $0, workspaceCount: numbered.count)
             }
@@ -189,7 +189,7 @@ extension TabManager {
                     link: terminal?.surface.renderHealth == .shellExited ? nil : terminal?.whispererLink,
                     localTTY: tty, paneKey: key, paneNumber: panes.count > 1 ? number : nil,
                     tabDigit: tabDigit, workspaceDigit: digit, pinned: workspace.isPinned,
-                    focusedInWorkspace: workspace.focusedPanelId == id, nativeIndex: nativeIndex
+                    focusedInWorkspace: workspace.focusedPanelId == id
                 )
             }
         }
@@ -225,8 +225,8 @@ extension TabManager {
                   workspace.panels[tab.panelID] != nil else { return }
             selectWorkspace(workspace)
             workspace.focusPanel(tab.panelID)
-        case .attach(let session, let workspaceID):
-            attachWhispererSession(session, to: workspaceID)
+        case .attach(let session, let group):
+            attachWhispererSession(session, in: group)
         case .newTab(let group):
             let open = group.allRows.compactMap(\.tab)
             guard let tab = open.first(where: \.focusedInWorkspace) ?? open.first else { return }
@@ -311,10 +311,10 @@ extension TabManager {
         return false
     }
 
-    private func attachWhispererSession(_ session: WhispererSession, to requested: UUID?) {
+    private func attachWhispererSession(_ session: WhispererSession, in group: WhispererTree.Group) {
         guard !focusWhispererClient(session) else { return }
         let destination = WhispererRoute(node: session.node, route: session.route)
-        var workspaceID = requested
+        var workspaceID = group.workspaceID
         if let prior = WhispererBridge.previous(session), prior.match(session) != .exact {
             let alert = NSAlert()
             alert.messageText = String(localized: "whisperer.resume.review", defaultValue: "Review the changed session")
@@ -338,13 +338,10 @@ extension TabManager {
             guard alert.runModal() == .alertSecondButtonReturn else { return }
         }
         if workspaceID == nil {
-            let choices = whispererTabs().filter {
-                $0.link?.node == session.node && $0.link?.route == session.route &&
-                $0.link?.projectGroup == session.groupKey
-            }
-            var seen = Set<UUID>()
-            let unique = choices.filter { seen.insert($0.workspaceID).inserted }
-            if unique.count > 1 {
+            // The visible group already resolved live directories and saved
+            // choices. A link's original directory may be hours out of date.
+            let unique = group.candidates
+            if !unique.isEmpty {
                 let alert = NSAlert()
                 alert.messageText = String(localized: "whisperer.attach.choose", defaultValue: "Choose a workspace")
                 alert.informativeText = destination.label + " · " + session.displayTitle
@@ -364,7 +361,8 @@ extension TabManager {
         }
         // Modal choices can outlive their snapshot or another window's attach.
         guard !focusWhispererClient(session) else { return }
-        guard let command = WhispererAttach.command(for: session) else {
+        guard workspaceID.map({ id in tabs.contains { $0.id == id } }) ?? true,
+              let command = WhispererAttach.command(for: session) else {
             showWhispererRouteError(destination)
             return
         }

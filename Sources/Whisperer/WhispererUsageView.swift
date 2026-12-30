@@ -68,6 +68,10 @@ struct WhispererUsageView: View {
             if let reading {
                 if let reason = reading.reason {
                     Text(problem(reason)).font(.callout).foregroundStyle(.secondary)
+                    if id == "codex" && reason != "missing" {
+                        Text(String(localized: "whisperer.usage.manual", defaultValue: "Run /status in Codex to check your limits."))
+                            .font(.callout).foregroundStyle(.secondary)
+                    }
                 }
                 if id == "codex" {
                     policy(String(localized: "whisperer.usage.included", defaultValue: "Included usage"),
