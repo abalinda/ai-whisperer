@@ -31,7 +31,7 @@ actor WhispererWorker {
 
     func events(review: Bool) -> AsyncStream<Event> {
         let (stream, continuation) = AsyncStream<Event>.makeStream(bufferingPolicy: .bufferingNewest(32))
-        guard let root = ProcessInfo.processInfo.environment["CMUXTERM_REPO_ROOT"] else {
+        guard let root = WhispererSnapshot.checkoutRoot else {
             continuation.finish()
             return stream
         }
@@ -42,6 +42,7 @@ actor WhispererWorker {
         var environment = ProcessInfo.processInfo.environment
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         environment["PATH"] = "\(home)/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+        environment["CMUXTERM_REPO_ROOT"] = root
         child.environment = environment
         let commands = Pipe()
         let output = Pipe()

@@ -72,6 +72,20 @@ struct WhispererSnapshot: Decodable, Sendable {
     var configurationInvalid: Bool? = nil
 
     static let review = Bundle.main.bundleIdentifier == "com.cmuxterm.app.debug.whisp.review"
+
+    /// Finder can inherit another cmux window's checkout. The app bundle owns
+    /// the helper version. Standalone harnesses have no bundle configuration.
+    static var checkoutRoot: String? {
+        let root: String?
+        if Bundle.main.bundleIdentifier != nil {
+            let settings = Bundle.main.object(forInfoDictionaryKey: "LSEnvironment") as? [String: Any]
+            root = settings?["CMUXTERM_REPO_ROOT"] as? String
+        } else {
+            root = ProcessInfo.processInfo.environment["CMUXTERM_REPO_ROOT"]
+        }
+        guard let root, root.hasPrefix("/") else { return nil }
+        return root
+    }
     static let fileURL = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent(review
             ? ".config/whisperer-review/sessions.json" : ".config/whisperer-cmux/sessions.json")

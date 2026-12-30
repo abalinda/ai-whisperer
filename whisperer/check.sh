@@ -9,6 +9,7 @@ compile=(swiftc -swift-version 6 -sdk "$sdk" Sources/Whisperer/Whisperer{Session
 shared=(Sources/Whisperer/Whisperer{Usage,Binding,Worker,Attach,Bridge,Assignments}.swift)
 node --test whisperer/bridge/*.test.mjs
 bash tests/whisperer/desktop.sh
+bash tests/whisperer/helper.sh
 bash tests/whisperer/terminal.sh
 "${compile[@]}" tests/whisperer/SidebarCheck.swift -o "$out/sidebar"
 "$out/sidebar"

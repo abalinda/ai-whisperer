@@ -21,7 +21,7 @@ enum WhispererAttach {
     }
 
     private static func launch(_ arguments: [String]) -> String? {
-        guard let root = ProcessInfo.processInfo.environment["CMUXTERM_REPO_ROOT"], root.hasPrefix("/") else { return nil }
+        guard let root = WhispererSnapshot.checkoutRoot else { return nil }
         let script = URL(fileURLWithPath: root).appendingPathComponent("whisperer/bridge/launch.mjs").path
         guard FileManager.default.fileExists(atPath: script) else { return nil }
         let review = WhispererSnapshot.review ? ["--review"] : []
