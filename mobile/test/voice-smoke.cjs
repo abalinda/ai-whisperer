@@ -49,6 +49,7 @@ async function smoke(browser, port) {
 		})
 	})
 	await page.goto('http://127.0.0.1:' + port + '/')
+	await page.click('#phone-filter')
 	await page.click('[data-node-filter="peer"]')
 	const cmd = action => page.evaluate(detail => window.dispatchEvent(new CustomEvent('deck-command', { detail })), 'voice-' + action)
 	await cmd('start')
