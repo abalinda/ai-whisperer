@@ -62,6 +62,11 @@ test('a quoted request above a working footer does not demand attention', t => {
 	assert.equal(classify('The docs said “Press Enter to continue”.\nInvestigating\nesc to interrupt'), 'working')
 	assert.equal(classify('The docs said “Press Enter to continue”.'), 'check')
 	assert.equal(classify('Press Enter to continue\n› next\nesc to interrupt'), 'working')
+	assert.equal(classify('Working (esc to interrupt)\n› Next'), 'working')
+	assert.equal(classify('• Working (4s • esc to interrupt)\n› Next\n  gpt · 80% left'), 'working')
+	assert.equal(classify('Working (esc to interrupt)\n› 1. Allow\nPress Enter to confirm'), 'needs-you')
+	assert.equal(classify('The docs mention esc to interrupt\n› Next'), 'done')
+	assert.equal(classify('Working (esc to interrupt)\nFinished.\n› Next'), 'done')
 })
 
 test('offline probes expose a bounded reason without process output', async () => {
