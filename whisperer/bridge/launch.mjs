@@ -11,15 +11,17 @@ import { directory, evidenceCode, quote, readTargets, transport } from './routes
 const connecting = Symbol('first probe')
 const probeWindow = 12_000
 
-export function plan(dir, args, now = Date.now()) {
+export function plan(dir, args, now) {
 	const result = resolveLaunch(dir, args, now)
 	return result === connecting ? undefined : result
 }
 
-function resolveLaunch(dir, [action, node, route, target, expected, ...extra], now) {
+function resolveLaunch(dir, [action, node, route, target, expected, ...extra], at) {
 	const host = readTargets(dir).find(host => host.node === node && (host.route ?? 'local') === route)
 	if (!host || extra.length) return
 	const snapshot = JSON.parse(fs.readFileSync(path.join(dir, 'sessions.json'), 'utf8'))
+	// The helper may finish an atomic publication during the read.
+	const now = at ?? Date.now()
 	const current = snapshot.machines?.find(item => item.node === node && item.route === host.route)
 	const fresh = time => Number.isSafeInteger(time) && time <= now && now - time < 30_000
 	if (snapshot.version !== 1 || !fresh(snapshot.updatedAt) || !current) return
@@ -56,7 +58,7 @@ async function awaitLaunch(dir, args) {
 	do {
 		// Each read checks the configured route again. A changed route, a failed
 		// probe or mismatched pane is final, and no transport is ever retried.
-		const next = resolveLaunch(dir, args, Date.now())
+		const next = resolveLaunch(dir, args)
 		if (next !== connecting) return next
 		await delay(150)
 	} while (performance.now() < deadline)

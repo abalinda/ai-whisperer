@@ -263,11 +263,9 @@ extension TabManager {
             let index = to - (from < to ? 1 : 0) + (before ? 0 : 1)
             _ = workspace.reorderSurface(panelId: source.panelID, by: index - from)
         case .moveWorkspace(let id, let target, let before):
-            if let index = whispererDropIndex(id, target, before) {
-                // The native planner collapses groups for promotions and
-                // header drops. Commit the index in that same row space.
-                let topLevel = sidebarReorderUsesTopLevelRows(forDraggedWorkspaceId: id, targetWorkspaceId: target)
-                _ = reorderSidebarWorkspace(tabId: id, toIndex: index, isDragOperation: true, usesTopLevelRows: topLevel)
+            if let drop = whispererDropIndex(id, target, before) {
+                _ = reorderSidebarWorkspace(tabId: id, toIndex: drop.index, isDragOperation: true,
+                                            usesTopLevelRows: drop.topLevel)
             }
         case .rename(let id):
             guard let workspace = tabs.first(where: { $0.id == id }) else { return }
@@ -282,17 +280,23 @@ extension TabManager {
         }
     }
 
-    private func whispererDropIndex(_ id: UUID, _ target: UUID, _ before: Bool) -> Int? {
+    private func whispererDropIndex(_ id: UUID, _ target: UUID, _ before: Bool) -> (index: Int, topLevel: Bool)? {
+        let topLevel = sidebarReorderUsesTopLevelRows(forDraggedWorkspaceId: id, targetWorkspaceId: target)
+        // Leaving a group is a change even when the displayed position stays
+        // the same. Anchors move their whole group and cannot be promoted.
+        let promotesChild = topLevel && tabs.first(where: { $0.id == id })?.groupId != nil &&
+            !workspaceGroups.contains(where: { $0.liveAnchorWorkspaceId == id })
         let ids = sidebarReorderWorkspaceIds(forDraggedWorkspaceId: id, targetWorkspaceId: target)
         let pins = sidebarReorderPinnedWorkspaceIds(forDraggedWorkspaceId: id, targetWorkspaceId: target)
         let allowed = sidebarReorderLegalInsertionRange(forDraggedWorkspaceId: id, targetWorkspaceId: target)
         let planner = SidebarDropPlanner()
         guard let indicator = planner.indicator(
             draggedTabId: id, targetTabId: target, tabIds: ids, pinnedTabIds: pins, legalInsertionRange: allowed,
-            pointerY: before ? 0 : 1, targetHeight: 1, preserveTargetEdge: true
+            pointerY: before ? 0 : 1, targetHeight: 1, preserveTargetEdge: true, suppressesNoOp: !promotesChild
         ), indicator.tabId == target, indicator.edge == (before ? .top : .bottom) else { return nil }
         return planner.targetIndex(draggedTabId: id, targetTabId: target, indicator: indicator,
                                    tabIds: ids, pinnedTabIds: pins, legalInsertionRange: allowed)
+            .map { ($0, topLevel) }
     }
 
     func whispererDropAllowed(_ id: UUID, _ target: UUID, _ before: Bool) -> Bool {

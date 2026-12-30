@@ -20,6 +20,7 @@ final class WhispererBridge {
     @ObservationIgnored private var stream: Task<Void, Never>?
     @ObservationIgnored private var expiry: Task<Void, Never>?
     @ObservationIgnored private var snapshot: WhispererSnapshot?
+    @ObservationIgnored private var beforeFirstProbe: WhispererSnapshot?
     @ObservationIgnored private var connected = false
     @ObservationIgnored private var requests: [(String, WhispererRoute, Bool)] = []
     @ObservationIgnored private var inspectors: [String: Set<UUID>] = [:]
@@ -27,6 +28,9 @@ final class WhispererBridge {
 
     private init() {
         guard Self.isEnabled else { return }
+        // Additional windows can begin restoration after the worker has
+        // replaced the previous snapshot with its pending first probes.
+        beforeFirstProbe = WhispererSnapshot.read()
         destinations = WhispererRoute.read()
         updateMachines()
     }
@@ -46,6 +50,9 @@ final class WhispererBridge {
                     destinations = routes
                     configurationInvalid = snapshot.configurationInvalid == true
                     self.snapshot = snapshot
+                    if !snapshot.machines.contains(where: { $0.failure == "connecting" }) {
+                        beforeFirstProbe = nil
+                    }
                     updateMachines()
                 }
                 if let data = event.sample {
@@ -60,6 +67,7 @@ final class WhispererBridge {
                 }
             }
             stopped = true
+            beforeFirstProbe = nil
             connected = false
             pendingUsage.removeAll()
             samples.removeAll()
@@ -161,10 +169,8 @@ final class WhispererBridge {
         guard hasBinding(surface), let surface else { return nil }
         guard let data = UserDefaults.standard.data(forKey: "whisperer.binding." + surface.uuidString),
               let binding = try? JSONDecoder().decode(WhispererBinding.self, from: data),
-              let machines = WhispererSnapshot.read()?.availableMachines(at: Int64(Date().timeIntervalSince1970 * 1000)),
-              let row = WhispererBinding.row(binding, machines: machines),
-              !shared.clients.values.contains(where: { $0()?.matches(row) == true }),
-              let command = WhispererAttach.command(for: row) else {
+              let (row, command) = WhispererAttach.resume(binding, beforeFirstProbe: shared.beforeFirstProbe),
+              !shared.clients.values.contains(where: { $0()?.matches(row) == true }) else {
             shared.resumePaused = true
             return nil
         }

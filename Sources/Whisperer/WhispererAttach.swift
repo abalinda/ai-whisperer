@@ -9,7 +9,30 @@ enum WhispererAttach {
         guard row.isValid, let machine = destination.verified(configURL: configURL, now: now),
               let current = machine.sessions.first(where: { $0.identity == row.identity }),
               current.evidence == row.evidence else { return nil }
-        return launch(["attach", destination.node, destination.route ?? "local", row.stableID, row.evidence ?? "unknown"])
+        return attachment(row)
+    }
+
+    /// Only a verified automatic restore can wait for the very first probe.
+    /// Manual opens always require a current online row. The launcher checks
+    /// the new probe and live checkout before starting a tmux client.
+    static func resume(_ binding: WhispererBinding, beforeFirstProbe: WhispererSnapshot?) -> (WhispererSession, String)? {
+        let target = WhispererRoute(node: binding.node, route: binding.route)
+        guard WhispererRoute.read().contains(target), let snapshot = WhispererSnapshot.read() else { return nil }
+        let now = Int64(Date().timeIntervalSince1970 * 1000)
+        guard var host = snapshot.availableMachines(at: now).first(where: { $0.destination == target }) else { return nil }
+        if !host.online {
+            guard host.failure == "connecting", host.updatedAt == 0,
+                  let attempt = host.lastAttempt, attempt <= now, attempt > now - 12_000,
+                  let prior = beforeFirstProbe?.availableMachines(at: now).first(where: { $0.destination == target }),
+                  prior.online, prior.updatedAt == host.lastSuccess, prior.updatedAt <= attempt else { return nil }
+            host = prior
+        }
+        guard let row = WhispererBinding.row(binding, machines: [host]), let command = attachment(row) else { return nil }
+        return (row, command)
+    }
+
+    private static func attachment(_ row: WhispererSession) -> String? {
+        launch(["attach", row.node, row.route ?? "local", row.stableID, row.evidence ?? "unknown"])
     }
 
     static func shell(destination: WhispererRoute, name: String, configURL: URL = WhispererRoute.configURL,
