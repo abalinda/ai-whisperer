@@ -44,7 +44,11 @@ function classify(id, command, created) {
 		const active = tail.findLastIndex(line => /esc to (?:interrupt|cancel)/i.test(line))
 		const request = tail.findLastIndex(line => /^(?:press enter to (?:confirm|continue)\b|›\s*\d+[.)]\s+|enter to (?:confirm|continue)\b)/i.test(line))
 		const ready = tail.findLastIndex(line => /^›(?:\s*$|\s+[^\d])/.test(line))
-		if (active >= 0 && active > request && active > ready) return ['codex', 'working']
+		// Codex also draws its input placeholder directly under a live progress
+		// line. Older transcript text or an intervening response isn't a footer.
+		const progressAboveInput = active >= 0 && ready === active + 1 &&
+			/^(?:[•◦]\s*)?working\s*\([^)]*esc to (?:interrupt|cancel)\s*\)$/i.test(tail[active])
+		if (active > request && (active > ready || progressAboveInput)) return ['codex', 'working']
 		if (ready >= 0 && ready > request) return ['codex', 'done']
 		if (request >= 0 && request >= tail.length - 4) return ['codex', 'needs-you']
 		if (tail.some(line => /trust all and continue|continue without trusting|press enter to (?:confirm|continue)|would you like to (?:run|make|allow)|do you trust|sign in with chatgpt/i.test(line))) return ['codex', 'check']
