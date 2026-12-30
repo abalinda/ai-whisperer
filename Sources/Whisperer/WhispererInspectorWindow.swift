@@ -12,6 +12,7 @@ final class WhispererInspectorWindow: NSObject, NSWindowDelegate {
         panel?.close()
         let window = NSPanel(contentRect: .zero, styleMask: [.titled, .closable, .utilityWindow, .nonactivatingPanel],
                              backing: .buffered, defer: false)
+        window.identifier = NSUserInterfaceItemIdentifier("cmux.whispererInspector")
         window.becomesKeyOnlyIfNeeded = true
         window.isFloatingPanel = true
         window.hidesOnDeactivate = true

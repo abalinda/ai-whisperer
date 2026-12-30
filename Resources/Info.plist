@@ -356,6 +356,16 @@
 	<array>
 		<dict>
 			<key>UTTypeIdentifier</key>
+			<string>com.cmuxterm.whisperer-row</string>
+			<key>UTTypeDescription</key>
+			<string>Whisperer Sidebar Row</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+			</array>
+		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
 			<string>com.cmux.cloud-sidebar-row</string>
 			<key>UTTypeConformsTo</key>
 			<array>

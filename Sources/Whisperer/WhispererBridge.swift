@@ -48,9 +48,11 @@ final class WhispererBridge {
                     self.snapshot = snapshot
                     updateMachines()
                 }
-                if let data = event.sample, inspectors[data.node]?.isEmpty == false,
-                   destinations.contains(where: { $0.node == data.node && $0.route == data.route }) {
-                    samples[data.node] = data
+                if let data = event.sample {
+                    let target = WhispererRoute(node: data.node, route: data.route)
+                    if inspectors[target.id] != nil, destinations.contains(target) {
+                        samples[data.node] = data
+                    }
                 }
                 if let reading = event.usage, reading.host == "mac" {
                     usage[reading.provider] = reading
@@ -104,8 +106,10 @@ final class WhispererBridge {
     }
 
     func inspect(_ destination: WhispererRoute, id: UUID) {
-        let first = inspectors[destination.node, default: []].isEmpty
-        inspectors[destination.node, default: []].insert(id)
+        // A popover and a panel can change routes in separate callbacks.
+        // Owners of the previous route must not suppress the next sample.
+        let first = inspectors[destination.id] == nil
+        inspectors[destination.id, default: []].insert(id)
         if first && destinations.contains(destination) {
             samples.removeValue(forKey: destination.node)
             send("sample", destination)
@@ -113,14 +117,16 @@ final class WhispererBridge {
     }
 
     func dismiss(_ destination: WhispererRoute, id: UUID) {
-        inspectors[destination.node]?.remove(id)
-        if inspectors[destination.node]?.isEmpty == true { send("cancel", destination) }
+        guard inspectors[destination.id]?.remove(id) != nil,
+              inspectors[destination.id]?.isEmpty == true else { return }
+        inspectors.removeValue(forKey: destination.id)
+        send("cancel", destination)
     }
 
     func retry(_ destination: WhispererRoute) {
         send("retry", destination)
         samples.removeValue(forKey: destination.node)
-        if inspectors[destination.node]?.isEmpty == false { send("sample", destination) }
+        if inspectors[destination.id] != nil { send("sample", destination) }
     }
 
     static func remember(_ row: WhispererSession, for surface: UUID) {

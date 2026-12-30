@@ -1747,6 +1747,7 @@ private struct MainWindowBootstrapView: View {
     }
 }
 private let cmuxAuxiliaryWindowIdentifiers: Set<String> = [
+    "cmux.whispererInspector",
     "cmux.newMachine",
     "cmux.settings",
     "cmux.about",
