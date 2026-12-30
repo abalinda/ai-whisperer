@@ -848,7 +848,10 @@ body.kb-open .composer { padding-bottom: 6px; }
 @media (width < 520px), (width < 960px) and (not (pointer: fine)) {
 	:root { --bg:#f8f9f6; --rail:#f8f9f6; --card:#fff; --muted:#61695f; --secondary:#596157 }
 	:root[data-theme=dark] { --bg:#121512; --rail:#121512; --card:#1e231e; --muted:#a7afa4; --secondary:#b5bcaf }
-	.app { height:var(--phone-height,100dvh) }
+	/* The on-screen keyboard can pan the viewport without resizing the page. */
+	body.kb-open :is(.app, .sheet) {
+		position:fixed; inset:var(--phone-top,0px) 0 auto; height:var(--phone-height,100dvh);
+	}
 	button, summary { touch-action:manipulation }
 	.btn, .label, label, .segments button, .tabbar button, .action-btn, .model-chip {
 		font-family:var(--sans); letter-spacing:normal; text-transform:none;

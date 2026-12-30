@@ -133,6 +133,7 @@ async function smoke(browser, width, height) {
 	assert.ok(!await page.isVisible('#new-model-grid'))
 	// iOS may pan the visual viewport while the layout viewport stays tall.
 	// A sheet anchored to the layout bottom can leave its buttons under the keyboard.
+	await page.locator('#sheet-new .sheet-body').evaluate(el => Promise.all(el.getAnimations().map(a => a.finished)))
 	await page.fill('#new-prompt', 'A new request')
 	const visualKeyboard = async (visible, top, event) => {
 		await page.evaluate(({ visible, top, event }) => {

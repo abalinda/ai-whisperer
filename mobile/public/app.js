@@ -3314,21 +3314,30 @@ $('keys').classList.toggle('hidden', !settings.keys)
 
 // Chrome may resize the layout. Safari resizes only the visual viewport.
 if (window.visualViewport && matchMedia('(pointer: coarse)').matches) {
+	const viewport = window.visualViewport
 	let baseHeight = window.innerHeight
 	let baseWidth = window.innerWidth
-	window.visualViewport.addEventListener('resize', () => {
-		const { height: vh, scale } = window.visualViewport
+	function syncKeyboard() {
+		const { height: vh, scale, offsetTop } = viewport
 		if (scale !== 1) return
 		if (window.innerWidth !== baseWidth) {
 			baseWidth = window.innerWidth
 			baseHeight = window.innerHeight
 		}
 		baseHeight = Math.max(baseHeight, vh)
-		const kbOpen = baseHeight - vh > 150
+		const kbOpen = !isDesktop() && baseHeight - vh > 150
 		document.body.classList.toggle('kb-open', kbOpen)
-		if (kbOpen) document.body.style.setProperty('--phone-height', vh + 'px')
-		else document.body.style.removeProperty('--phone-height')
-	})
+		const style = document.body.style
+		if (kbOpen) {
+			style.setProperty('--phone-height', vh + 'px')
+			style.setProperty('--phone-top', Math.max(0, offsetTop) + 'px')
+		} else {
+			style.removeProperty('--phone-height')
+			style.removeProperty('--phone-top')
+		}
+	}
+	viewport.addEventListener('resize', syncKeyboard)
+	viewport.addEventListener('scroll', syncKeyboard)
 }
 
 // Swipe sideways on the chat or the terminal to move to the previous or next session.
