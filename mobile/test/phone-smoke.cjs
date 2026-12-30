@@ -131,6 +131,35 @@ async function smoke(browser, width, height) {
 	await page.tap('.tabbar [data-action=new]')
 	assert.ok(await page.isVisible('#new-mode'))
 	assert.ok(!await page.isVisible('#new-model-grid'))
+	// iOS may pan the visual viewport while the layout viewport stays tall.
+	// A sheet anchored to the layout bottom can leave its buttons under the keyboard.
+	await page.fill('#new-prompt', 'A new request')
+	const visualKeyboard = async (visible, top, event) => {
+		await page.evaluate(({ visible, top, event }) => {
+			const viewport = window.visualViewport
+			if (visible) {
+				Object.defineProperty(viewport, 'height', { value: visible, configurable: true })
+				Object.defineProperty(viewport, 'offsetTop', { value: top, configurable: true })
+			} else {
+				delete viewport.height
+				delete viewport.offsetTop
+			}
+			viewport.dispatchEvent(new Event(event))
+			return new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+		}, { visible, top, event })
+	}
+	const visible = Math.max(340, height - 352)
+	for (const top of [0, 42]) {
+		await visualKeyboard(visible, top, top ? 'scroll' : 'resize')
+		const bounds = await page.locator('#sheet-new').boundingBox()
+		const actions = await page.locator('#new-form .actions').boundingBox()
+		assert.ok(actions.y >= top && actions.y + actions.height <= visible + top + 1,
+			'Keep launch actions above the keyboard when only the visual viewport shrinks')
+		assert.ok(Math.abs(bounds.y - top) <= 1, 'Sheet follows the panned viewport')
+	}
+	await visualKeyboard(null, 0, 'resize')
+	assert.equal(await page.inputValue('#new-prompt'), 'A new request')
+	assert.equal(await page.locator('body.kb-open').count(), 0)
 	await page.tap('#new-options summary')
 	await page.tap('#new-model-grid [data-new-pick-model=opus]')
 	assert.match(await page.locator('#new-options summary').textContent(), /Opus/)
