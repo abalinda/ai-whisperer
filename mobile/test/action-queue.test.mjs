@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { setImmediate } from 'node:timers/promises'
 import vm from 'node:vm'
+import { requireConfirmedState } from '../terminal.mjs'
 
 // Exercise the real dispatch and watcher without starting the board, polling
 // local terminals, or reading a phone's configuration or saved commands.
@@ -17,13 +18,14 @@ const handlers = new vm.Script([
 	';({ enqueuePane, watch, routes })',
 ].join('\n'))
 
-function fixture(action, synchronized = false) {
+function fixture(action, synchronized = false, captureTailLines) {
 	const pane = { id: '%1', created: 1, terminalId: 'test', command: 'claude', harness: 'claude', status: 'needs-you', synchronized }
 	const pendingSwitch = new Map(), pendingBang = new Map(), writes = []
 	const model = action === 'switch'
 	if (model) pendingSwitch.set(pane.id, { model: 'sonnet' })
 	else pendingBang.set(pane.id, [{ id: 'request', command: 'example' }])
 	const { enqueuePane, watch, routes } = handlers.runInNewContext({
+		requireConfirmedState, captureTailLines, hasIdlePrompt: () => false, EFFORTS: new Set(['high']),
 		pendingSwitch, pendingBang, switchingPanes: new Set(), bangingPanes: new Set(), launched: new Map(), sseClients: new Set(),
 		loadPrefs: async () => ({}), sessions: async () => [{ ...pane }], listPanes: async () => [{ ...pane }],
 		persistRuntime() {}, triggerBroadcast() {}, transcriptState: async () => ({}), modelState: async () => ({}),
@@ -32,8 +34,24 @@ function fixture(action, synchronized = false) {
 	const cancel = () => routes['POST ' + action]({
 		pane: pane.id, created: pane.created, terminalId: pane.terminalId, cancel: model || 'request',
 	})
-	return { cancel, pane, watch, writes, enqueue: fn => enqueuePane(pane.id, fn) }
+	const changeEffort = () => routes['POST switch']({ pane: pane.id, effort: 'high', created: pane.created, terminalId: pane.terminalId })
+	return { cancel, pane, watch, writes, enqueue: fn => enqueuePane(pane.id, fn), pendingSwitch, changeEffort }
 }
+
+test('an effort update waiting for the prompt cannot restore a cancelled model', async () => {
+	let release, started
+	const waiting = new Promise(resolve => { release = resolve })
+	const captured = new Promise(resolve => { started = resolve })
+	const f = fixture('switch', false, () => { started(); return waiting })
+	f.pane.status = 'running'
+	const updating = f.changeEffort()
+	await captured
+	try { assert.equal((await f.cancel()).cancelled, true) } finally { release('busy') }
+	await updating
+	assert.equal(f.pendingSwitch.get(f.pane.id)?.model, undefined)
+	assert.equal(f.pendingSwitch.get(f.pane.id)?.effort, 'high')
+	assert.deepEqual(f.writes, [])
+})
 
 for (const action of ['switch', 'run-bang']) {
 	test('cancel ' + action + ' while a prior terminal write is blocked', async () => {

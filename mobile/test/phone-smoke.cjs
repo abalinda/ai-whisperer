@@ -274,6 +274,16 @@ async function smoke(browser, width, height) {
 		assert.match(await page.innerText('#run-bang-go'), /Run in Claude/)
 		assert(await page.isVisible('#sheet-run-bang'))
 		await page.keyboard.press('Escape')
+		rows[1].pendingBang = [{ id: 'queued', command: 'echo queued' }]
+		await refresh()
+		await page.route('**/api/run-bang', route => {
+			rows[1].pendingBang = []
+			return route.fulfill({ status: 409, json: { error: 'Already started.' } })
+		}, { times: 1 })
+		await page.tap('[data-cancel-bang=queued]')
+		await page.waitForSelector('[data-cancel-bang=queued]', { state: 'detached' })
+		await page.waitForFunction(() => /cancelled|Already started/.test(document.querySelector('#toast').textContent))
+		assert.equal(await page.innerText('#toast'), 'Already started.')
 		await menu.tap()
 		await page.waitForSelector('#menu-body [data-slash-sheet]')
 		Object.assign(rows[1], { status: 'shell', harness: 'shell', model: null, note: 'shell' })
