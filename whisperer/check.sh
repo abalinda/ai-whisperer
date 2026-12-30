@@ -5,14 +5,16 @@ out="$(mktemp -d)"
 trap 'rm -rf "$out"' EXIT
 sdk=/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk
 if [[ ! -d "$sdk" ]]; then sdk="$(xcrun --sdk macosx --show-sdk-path)"; fi
-compile=(swiftc -swift-version 6 -sdk "$sdk" Sources/Whisperer/WhispererSession.swift)
-node --test whisperer/bridge/bridge.test.mjs
+compile=(swiftc -swift-version 6 -sdk "$sdk" Sources/Whisperer/Whisperer{Session,Route}.swift)
+shared=(Sources/Whisperer/Whisperer{Usage,Binding,Worker,Attach,Bridge,Assignments}.swift)
+node --test whisperer/bridge/*.test.mjs
+bash tests/whisperer/desktop.sh
 bash tests/whisperer/terminal.sh
 "${compile[@]}" tests/whisperer/SidebarCheck.swift -o "$out/sidebar"
 "$out/sidebar"
-"${compile[@]}" Sources/Whisperer/Whisperer{Attach,Bridge}.swift tests/whisperer/AttachmentCheck.swift -o "$out/attach"
+"${compile[@]}" "${shared[@]}" tests/whisperer/AttachmentCheck.swift -o "$out/attach"
 python3 tests/whisperer/attachment.py "$out/attach"
-"${compile[@]}" Sources/Whisperer/WhispererSidebar.swift tests/whisperer/SidebarPreview.swift -o "$out/preview"
+"${compile[@]}" "${shared[@]}" Sources/Whisperer/Whisperer{Drag,MachineDetails,UsageView,ModeBar,InspectorWindow,Sidebar}.swift tests/whisperer/SidebarPreview.swift -o "$out/preview"
 "$out/preview" "$out/narrow.png" light 230
 "$out/preview" "$out/wide.png" dark 285
 python3 scripts/wire-app-sources.py --check Sources/Whisperer/*.swift

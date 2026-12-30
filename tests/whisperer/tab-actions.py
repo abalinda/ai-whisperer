@@ -10,6 +10,8 @@ def function(path, signature):
 
 print("import Foundation\nextension WorkspaceSpy {")
 print("@discardableResult")
+print(function("Sources/Whisperer/WhispererWorkspace.swift", "newWhispererTab("))
+print("@discardableResult")
 print(function("Sources/Workspace.swift", "newTerminalSurfaceInFocusedPane("))
 print(function("Sources/Workspace.swift", "splitTabBar(_ controller: BonsplitController, didRequestNewTab"))
 print("}\nextension ManagerSpy {\n    func sidebar(_ action: WhispererAction) {\n        switch action {")

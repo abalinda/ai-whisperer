@@ -1426,7 +1426,7 @@ if [[ -n "$TAG" ]]; then
   TAG_ID="$(sanitize_bundle "$TAG")"
   TAG_SLUG="$(sanitize_path "$TAG")"
   TAG_SOCKET_MODE="allowAll"
-  if [[ "$TAG_SLUG" == "whisperer" ]]; then
+  if [[ "$TAG_SLUG" == "whisperer" || "$TAG_SLUG" == "whisp-review" ]]; then
     TAG_SOCKET_MODE="cmuxOnly"
   fi
   # Serialize the complete reload, including cleanup and log publication.

@@ -1,48 +1,33 @@
 import Foundation
 
+/// Validate before opening a native panel. The launcher revalidates immediately
+/// before the terminal starts, then checks the pane on the destination itself.
 enum WhispererAttach {
-    static func command(for row: WhispererSession, configURL: URL = WhispererSnapshot.fileURL
-        .deletingLastPathComponent().appendingPathComponent("machines.json")) -> String? {
-        guard row.pid > 0, row.created > 0, row.created.isMultiple(of: 1000),
-              row.id.range(of: #"\A%[0-9]{1,10}\z"#, options: .regularExpression) != nil else { return nil }
-
-        // A pane can disappear or be reused between a snapshot and a click.
-        // Never put a human-readable name, path or title into a command.
-        let expected = "\(row.pid):\(row.created / 1000):\(row.id)"
-        let check = """
-        unset TMUX TMUX_PANE
-        live=$(tmux display-message -p -t \(row.id) '#{pid}:#{session_created}:#{pane_id}') || exit 1
-        [ "$live" = '\(expected)' ] || { echo 'tmux: stale pane \(row.id)' >&2; exit 1; }
-        exec tmux attach-session -t \(row.id)
-        """
-        return route(node: row.node, check: check, configURL: configURL)
+    static func command(for row: WhispererSession, configURL: URL = WhispererRoute.configURL,
+                        now: Int64 = Int64(Date().timeIntervalSince1970 * 1000)) -> String? {
+        let destination = WhispererRoute(node: row.node, route: row.route)
+        guard row.isValid, let machine = destination.verified(configURL: configURL, now: now),
+              let current = machine.sessions.first(where: { $0.identity == row.identity }),
+              current.evidence == row.evidence else { return nil }
+        return launch(["attach", destination.node, destination.route ?? "local", row.stableID, row.evidence ?? "unknown"])
     }
 
-    static func shell(node: String, name: String, configURL: URL = WhispererSnapshot.fileURL
-        .deletingLastPathComponent().appendingPathComponent("machines.json")) -> String? {
-        guard node == "boat" || node == "hetzner",
-              name.range(of: #"\Ashell-[0-9a-f]{8}\z"#, options: .regularExpression) != nil else { return nil }
-        return route(node: node, check: "unset TMUX TMUX_PANE\nexec tmux new-session -s \(name)", configURL: configURL)
+    static func shell(destination: WhispererRoute, name: String, configURL: URL = WhispererRoute.configURL,
+                      now: Int64 = Int64(Date().timeIntervalSince1970 * 1000)) -> String? {
+        guard let key = destination.route,
+              name.range(of: #"\Ashell-[0-9a-f]{8}\z"#, options: .regularExpression) != nil,
+              destination.verified(configURL: configURL, now: now) != nil else { return nil }
+        return launch(["shell", destination.node, key, name])
     }
 
-    private static func route(node: String, check: String, configURL: URL) -> String? {
+    private static func launch(_ arguments: [String]) -> String? {
+        guard let root = ProcessInfo.processInfo.environment["CMUXTERM_REPO_ROOT"], root.hasPrefix("/") else { return nil }
+        let script = URL(fileURLWithPath: root).appendingPathComponent("whisperer/bridge/launch.mjs").path
+        guard FileManager.default.fileExists(atPath: script) else { return nil }
+        let review = WhispererSnapshot.review ? ["--review"] : []
+        let command = (["node", script] + review + arguments).map(quoted).joined(separator: " ")
         let path = #"export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH""#
-        guard node != "mac" else { return "/bin/sh -c " + quoted(path + "\n" + check) }
-
-        guard let data = try? Data(contentsOf: configURL),
-              let config = try? JSONDecoder().decode([String: String].self, from: data),
-              let target = config[node] else { return nil }
-        let remote = quoted("/bin/sh -c " + quoted(check))
-        let client: String
-        switch node {
-        case "boat" where target.range(of: #"\Abx_[A-Za-z0-9_-]{1,64}\z"#, options: .regularExpression) != nil:
-            client = "boat ssh --no-update -t \(target) --"
-        case "hetzner" where target.range(of: #"\A[A-Za-z0-9][A-Za-z0-9._-]{0,126}\z"#, options: .regularExpression) != nil:
-            client = "/usr/bin/ssh -tt -o BatchMode=yes -o ForwardAgent=no -o ConnectTimeout=8 \(target)"
-        default:
-            return nil
-        }
-        return "/bin/sh -c " + quoted(path + "\nexec " + client + " " + remote)
+        return "/bin/sh -c " + quoted(path + "\nexec " + command)
     }
 
     private static func quoted(_ value: String) -> String {

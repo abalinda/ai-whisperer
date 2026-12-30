@@ -16,9 +16,16 @@ final class WorkspaceSpy {
     var focusedTerminalPanel: TerminalPanel? = .init()
     var focusedPanelId: UUID? { focusedTerminalPanel?.id }
     var layoutMode: Mode = .split
+    var other = TerminalPanel()
+    let otherPane = UUID()
+    var received: UUID?
+    func effectiveSelectedPanelId(inPane id: PaneID) -> UUID? { id == otherPane ? other.id : focusedPanelId }
+    func paneId(forPanelId id: UUID) -> PaneID? { id == other.id ? otherPane : bonsplitController.focusedPaneId }
+    func terminalPanel(for id: UUID) -> TerminalPanel? { id == other.id ? other : focusedTerminalPanel }
     var log: [String] = []
     init(_ manager: ManagerSpy) { self.owningTabManager = manager }
-    func newTerminalSurface(inPane: UUID, focus: Bool? = nil, initialInput: String? = nil, inheritWorkingDirectoryFallback: Bool) -> TerminalPanel? {
+    func newTerminalSurface(inPane: UUID, focus: Bool? = nil, initialInput: String? = nil, inheritWorkingDirectoryFallback: Bool, workingDirectoryFallbackSourcePanelId: UUID? = nil) -> TerminalPanel? {
+        received = inPane
         log.append("generic")
         return TerminalPanel()
     }
@@ -28,8 +35,9 @@ final class WorkspaceSpy {
 final class ManagerSpy {
     var tabs: [WorkspaceSpy] = []
     func selectWorkspace(_ workspace: WorkspaceSpy) { }
-    func newWhispererShell(node: String, in workspace: WorkspaceSpy) -> TerminalPanel? {
-        workspace.log.append("remote-" + node)
+    func newWhispererShell(destination: WhispererRoute, in workspace: WorkspaceSpy, pane: PaneID, anchor: UUID?) -> TerminalPanel? {
+        workspace.received = pane
+        workspace.log.append("remote-" + destination.node)
         return TerminalPanel()
     }
 }
@@ -46,7 +54,9 @@ struct TabActions {
             for node in ["mac", "boat", "hetzner"] {
                 w.focusedTerminalPanel?.whispererLink = node == "mac" ? nil :
                     WhispererLink(node: node, sessionID: nil, launchName: "x", projectGroup: nil)
-                let group = WhispererTree.Group(id: "one", node: node, title: "one", workspaceID: w.id, rows: [])
+                let tab = WhispererTab(workspaceID: w.id, stableWorkspaceID: w.id, panelID: w.focusedPanelId!,
+                                       workspaceTitle: "one", title: "one", selected: true, link: w.focusedTerminalPanel?.whispererLink)
+                let group = WhispererTree.Group(id: "one", node: node, title: "one", workspaceID: w.id, rows: [.init(tab: tab, session: nil)])
                 w.log = []
                 w.newTerminalSurfaceInFocusedPane(focus: true)
                 let keyboard = w.log
@@ -56,10 +66,16 @@ struct TabActions {
                 w.log = []
                 w.splitTabBar(w.bonsplitController, didRequestNewTab: "terminal", inPane: w.bonsplitController.focusedPaneId!)
                 let strip = w.log
-                let ok = keyboard == sidebar && sidebar == strip &&
+                let ok = w.received == w.bonsplitController.focusedPaneId && keyboard == sidebar && sidebar == strip &&
                     keyboard.first == (node == "mac" ? "generic" : "remote-" + node)
                 if !ok { failures += 1 }
                 print(ok ? "PASS" : "FAIL", mode, node, "keyboard", keyboard, "sidebar", sidebar, "strip", strip)
+                w.log = []
+                w.other.whispererLink = node == "boat" ? nil : WhispererLink(node: "boat", sessionID: nil, launchName: "x", projectGroup: nil)
+                w.splitTabBar(w.bonsplitController, didRequestNewTab: "terminal", inPane: w.otherPane)
+                let otherOK = w.received == w.otherPane && w.log.first == (node == "boat" ? "generic" : "remote-boat")
+                if !otherOK { failures += 1 }
+                print(otherOK ? "PASS" : "FAIL", "nonfocused", mode, node, w.log)
             }
         }
         if failures != 0 { exit(1) }

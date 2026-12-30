@@ -7,6 +7,8 @@ import sys
 import tempfile
 import time
 
+os.environ.update(CMUXTERM_REPO_ROOT=os.getcwd())
+subprocess.run([sys.argv[1]], check=True)
 with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
     os.environ.pop("TMUX", None)
     os.environ.pop("TMUX_PANE", None)
@@ -16,13 +18,29 @@ with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
         return subprocess.check_output(["tmux", "-f", "/dev/null", *args], text=True).strip()
 
     def command(pid):
-        return subprocess.check_output([sys.argv[1], pane, str(pid), created], text=True).strip()
+        return subprocess.check_output([sys.argv[1], pane, str(pid), created, tmp], text=True).strip()
 
-    tmux("new-session", "-d", "-s", "synthetic")
+    def commit(text):
+        subprocess.run(["git", "-C", tmp, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                        "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", text], check=True)
+
+    def snapshot():
+        subprocess.run(["node", "whisperer/bridge/bridge.mjs", "--once"], check=True, timeout=10)
+
+    subprocess.run(["git", "-C", tmp, "init", "-q"], check=True)
+    commit("First")
+    os.environ.update(SHELL="/bin/sh")
+    tmux("new-session", "-d", "-s", "synthetic", "-c", tmp)
     try:
-        pane, pid, created = tmux("split-window", "-d", "-P", "-F", "#{pane_id} #{pid} #{session_created}").split()
-        stale = subprocess.run(["/bin/sh", "-c", command(int(pid) + 1)], capture_output=True, timeout=5)
+        pane, pid, created = tmux("split-window", "-c", tmp, "-d", "-P", "-F", "#{pane_id} #{pid} #{session_created}").split()
+        snapshot()
+        wrong = subprocess.run([sys.argv[1], pane, str(int(pid) + 1), created, tmp], capture_output=True, timeout=5)
+        assert wrong.returncode == 1, "reused pane ID must fail closed"
+        old = command(pid)
+        commit("Second")
+        stale = subprocess.run(["/bin/sh", "-c", old], capture_output=True, timeout=5)
         assert stale.returncode == 1 and b"stale pane" in stale.stderr
+        snapshot()
         attach = command(pid)
         child, fd = pty.fork()
         if child == 0:
@@ -40,6 +58,6 @@ with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
             os.close(fd)
             os.waitpid(child, 0)
         assert tmux("has-session", "-t", "=synthetic") == ""
-        print("Passed stale rejection, exact pane selection and session survival")
+        print("Passed reused-pane and changed-revision rejection, exact pane selection and session survival")
     finally:
         tmux("kill-server")

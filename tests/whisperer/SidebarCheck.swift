@@ -55,7 +55,7 @@ struct SidebarCheck {
         let mixed = WhispererTree(snapshot: [mac], tabs: [shell, attached])
         precondition(mixed.machines[0].groups.count == 2)
         let project = mixed.machines[0].groups[0]
-        precondition(project.selected && project.rows.count == 3 && project.id == first.groupKey)
+        precondition(project.selected && project.rows.count == 3 && project.id == "mac:native:" + workspace.uuidString)
         precondition(project.rows[1].tab?.panelID == attached.panelID && project.rows[1].session == first)
         precondition(project.rows[2].tab == nil && project.rows[2].session?.id == "%12")
         precondition(mixed.filtered("my work", needsInputOnly: false)[0].groups[0].rows.count == 3)
@@ -79,7 +79,7 @@ struct SidebarCheck {
                                                updatedAt: 1, sessions: [first, switched])
         let switchedTree = WhispererTree(snapshot: [current], tabs: [moved])
         precondition(switchedTree.machines[0].groups[0].rows[0].session == switched)
-        precondition(switchedTree.machines[0].groups[0].id == switched.groupKey)
+        precondition(switchedTree.machines[0].groups[0].id == project.id)
         precondition(remotes.machines.allSatisfy { !$0.groups[0].canClose })
         precondition(project.canClose)
         let treeRows = tree.machines[0].groups[0]

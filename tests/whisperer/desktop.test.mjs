@@ -73,7 +73,7 @@ test('offline probes expose a bounded reason without process output', async () =
 })
 
 test('displayed Codex allowance does not discard eligibility or a spend control', async () => {
-	const { codexLimits } = await import('../../mobile/adapters/usage.mjs')
+	const { codexLimits } = await import('../../whisperer/bridge/limits.mjs')
 	const view = codexLimits({ ordinaryUsageAllowed: false,
 		rateLimits: { spendControlReached: true, primary: { usedPercent: 10, windowDurationMins: 300 } } })
 	assert.equal(view.groups[0].buckets[0].remainingFraction, 0.9)

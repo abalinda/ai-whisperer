@@ -1,76 +1,160 @@
 import Foundation
+import Observation
 
-@MainActor
+/// Window-independent live view of the helper. The native workspace list and
+/// the Machines view use the same routes, status and manual usage readings.
+@MainActor @Observable
 final class WhispererBridge {
     static let shared = WhispererBridge()
-    nonisolated static let isEnabled = Bundle.main.bundleIdentifier == "com.cmuxterm.app.debug.whisperer"
-    static let destinations: [(node: String, label: String, symbol: String)] = {
-        let file = WhispererSnapshot.fileURL.deletingLastPathComponent().appendingPathComponent("machines.json")
-        let config = (try? JSONDecoder().decode([String: String].self, from: Data(contentsOf: file))) ?? [:]
-        var entries = [("mac", "Mac", "laptopcomputer")]
-        if config["boat"] != nil { entries.append(("boat", "boat.dev", "server.rack")) }
-        if config["hetzner"] != nil { entries.append(("hetzner", "Hetzner", "server.rack")) }
-        return entries
-    }()
-    private var child: Process?
+    nonisolated static let isEnabled = Bundle.main.bundleIdentifier == "com.cmuxterm.app.debug.whisperer" || WhispererSnapshot.review
+    private let worker = WhispererWorker()
+    private(set) var destinations: [WhispererRoute] = [.local]
+    private(set) var machines: [WhispererSnapshot.Machine] = []
+    private(set) var samples: [String: WhispererResources] = [:]
+    private(set) var usage: [String: WhispererUsage] = [:]
+    private(set) var pendingUsage = Set<String>()
+    private(set) var stopped = false
+    private(set) var configurationInvalid = false
+    var resumePaused = false
 
-    // Only store the validated pane identity. A restored command is regenerated
-    // from the current machine configuration and checked on the target host.
-    static func remember(_ id: String, for surface: UUID) {
-        UserDefaults.standard.set(id, forKey: "whisperer.pane." + surface.uuidString)
+    @ObservationIgnored private var stream: Task<Void, Never>?
+    @ObservationIgnored private var expiry: Task<Void, Never>?
+    @ObservationIgnored private var snapshot: WhispererSnapshot?
+    @ObservationIgnored private var connected = false
+    @ObservationIgnored private var requests: [(String, WhispererRoute, Bool)] = []
+    @ObservationIgnored private var inspectors: [String: Set<UUID>] = [:]
+    @ObservationIgnored private var restoring = Set<String>()
+
+    private init() {
+        guard Self.isEnabled else { return }
+        destinations = WhispererRoute.read()
+        updateMachines()
     }
 
-    private static let previousMachines = WhispererSnapshot.read()?.machines ?? []
-
-    // A failed last poll has no rows. Recover only a previously bound remote
-    // identity. The destination rechecks PID, creation time and pane before attach.
-    nonisolated static func restoreRow(_ id: String, machines: [WhispererSnapshot.Machine]) -> WhispererSession? {
-        let fields = id.components(separatedBy: ":")
-        guard fields.count == 4,
-              let machine = machines.first(where: { $0.node == fields[0] }) else { return nil }
-        if let row = machine.sessions.first(where: { $0.stableID == id }) { return row }
-        guard !machine.online, machine.node == "hetzner" || machine.node == "boat",
-              let pid = Int(fields[1]), pid > 0,
-              let created = Int64(fields[3]), created > 0, created.isMultiple(of: 1000),
-              fields[2].range(of: #"\A%[0-9]{1,10}\z"#, options: .regularExpression) != nil else { return nil }
-        let row = WhispererSession(node: machine.node, id: fields[2], session: "", title: "",
-                                   status: "running", harness: "shell", project: "", created: created, pid: pid)
-        return row.stableID == id ? row : nil
-    }
-
-    static func restore(_ surface: UUID?) -> (command: String, link: WhispererLink)? {
-        guard isEnabled, let surface else { return nil }
-        let key = "whisperer.pane." + surface.uuidString
-        guard let id = UserDefaults.standard.string(forKey: key),
-              let row = restoreRow(id, machines: previousMachines),
-              let command = WhispererAttach.command(for: row) else { return nil }
-        return (command, WhispererLink(node: row.node, sessionID: row.stableID,
-                                       launchName: nil, projectGroup: row.session.isEmpty ? nil : row.groupKey))
-    }
-
-    // Only the tagged local build has a source checkout. Keep one probe for
-    // all windows. The pipe closes with the app, including on an abrupt exit.
     func startIfNeeded() {
-        guard child?.isRunning != true,
-              Self.isEnabled,
-              let root = ProcessInfo.processInfo.environment["CMUXTERM_REPO_ROOT"] else { return }
-        _ = Self.previousMachines
-        let script = URL(fileURLWithPath: root).appendingPathComponent("whisperer/bridge/bridge.mjs")
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        process.arguments = ["node", script.path, "--parent"]
-        var environment = ProcessInfo.processInfo.environment
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        environment["PATH"] = "\(home)/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-        process.environment = environment
-        process.standardInput = Pipe()
-        process.standardOutput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
-        do {
-            try process.run()
-            child = process
-        } catch {
-            child = nil
+        guard Self.isEnabled, stream == nil else { return }
+        stopped = false
+        stream = Task {
+            let events = await worker.events(review: WhispererSnapshot.review)
+            connected = true
+            for (action, destination, force) in requests {
+                await worker.send(action, destination: destination, force: force)
+            }
+            requests.removeAll()
+            for await event in events {
+                if let snapshot = event.snapshot, let routes = event.routes {
+                    destinations = routes
+                    configurationInvalid = snapshot.configurationInvalid == true
+                    self.snapshot = snapshot
+                    updateMachines()
+                }
+                if let data = event.sample, inspectors[data.node]?.isEmpty == false,
+                   destinations.contains(where: { $0.node == data.node && $0.route == data.route }) {
+                    samples[data.node] = data
+                }
+                if let reading = event.usage, reading.host == "mac" {
+                    usage[reading.provider] = reading
+                    pendingUsage.remove(reading.provider)
+                }
+            }
+            stopped = true
+            connected = false
+            pendingUsage.removeAll()
+            samples.removeAll()
+            stream = nil
+            updateMachines()
         }
+    }
+
+    private func updateMachines() {
+        expiry?.cancel()
+        let now = Int64(Date().timeIntervalSince1970 * 1000)
+        let next = WhispererRoute.roster(routes: destinations, snapshot: snapshot, now: now)
+        machines = next.map { machine in
+            guard stopped else { return machine }
+            var expired = machine
+            expired.online = false
+            expired.sessions = []
+            expired.failure = "bridge"
+            return expired
+        }
+        guard !stopped, let oldest = machines.map(\.updatedAt).filter({ $0 > now - 30_000 && $0 <= now }).min() else { return }
+        // Expire a silent helper even when it never writes another snapshot.
+        expiry = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(oldest + 30_000 - now)) } catch { return }
+            self?.updateMachines()
+        }
+    }
+
+    func checkAfterWake() {
+        updateMachines()
+        for destination in destinations { send("retry", destination) }
+    }
+
+    private func send(_ action: String, _ destination: WhispererRoute, force: Bool = false) {
+        startIfNeeded()
+        if !connected { requests.append((action, destination, force)); return }
+        Task { await worker.send(action, destination: destination, force: force) }
+    }
+
+    func refreshUsage(force: Bool = false) {
+        guard pendingUsage.isEmpty else { return }
+        pendingUsage = ["codex", "claude", "agy"]
+        send("usage", .local, force: force)
+    }
+
+    func inspect(_ destination: WhispererRoute, id: UUID) {
+        let first = inspectors[destination.node, default: []].isEmpty
+        inspectors[destination.node, default: []].insert(id)
+        if first && destinations.contains(destination) {
+            samples.removeValue(forKey: destination.node)
+            send("sample", destination)
+        }
+    }
+
+    func dismiss(_ destination: WhispererRoute, id: UUID) {
+        inspectors[destination.node]?.remove(id)
+        if inspectors[destination.node]?.isEmpty == true { send("cancel", destination) }
+    }
+
+    func retry(_ destination: WhispererRoute) {
+        send("retry", destination)
+        samples.removeValue(forKey: destination.node)
+        if inspectors[destination.node]?.isEmpty == false { send("sample", destination) }
+    }
+
+    static func remember(_ row: WhispererSession, for surface: UUID) {
+        guard row.isValid, let data = try? JSONEncoder().encode(WhispererBinding(row)) else { return }
+        let defaults = UserDefaults.standard
+        defaults.set(data, forKey: "whisperer.binding." + surface.uuidString)
+        defaults.set(data, forKey: "whisperer.last." + row.node + ":" + row.id)
+        defaults.removeObject(forKey: "whisperer.pane." + surface.uuidString)
+    }
+
+    static func previous(_ row: WhispererSession) -> WhispererBinding? {
+        guard let data = UserDefaults.standard.data(forKey: "whisperer.last." + row.node + ":" + row.id) else { return nil }
+        return try? JSONDecoder().decode(WhispererBinding.self, from: data)
+    }
+
+    static func hasBinding(_ surface: UUID?) -> Bool {
+        guard isEnabled, let id = surface?.uuidString else { return false }
+        return UserDefaults.standard.data(forKey: "whisperer.binding." + id) != nil ||
+            UserDefaults.standard.string(forKey: "whisperer.pane." + id) != nil
+    }
+
+    // Never reconstruct a command for a stale/offline pane or replay saved SSH
+    // text. Manual selection in Machines can review a changed checkout.
+    static func restore(_ surface: UUID?) -> (command: String, link: WhispererLink)? {
+        guard hasBinding(surface), let surface else { return nil }
+        guard let data = UserDefaults.standard.data(forKey: "whisperer.binding." + surface.uuidString),
+              let binding = try? JSONDecoder().decode(WhispererBinding.self, from: data),
+              let machines = WhispererSnapshot.read()?.availableMachines(at: Int64(Date().timeIntervalSince1970 * 1000)),
+              let row = WhispererBinding.row(binding, machines: machines),
+              let command = WhispererAttach.command(for: row), shared.restoring.insert(row.identity).inserted else {
+            shared.resumePaused = true
+            return nil
+        }
+        return (command, WhispererLink(node: row.node, sessionID: row.stableID, launchName: nil,
+                                       projectGroup: row.groupKey, route: row.route, evidence: row.evidence))
     }
 }
