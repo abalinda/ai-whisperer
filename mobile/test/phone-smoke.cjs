@@ -251,8 +251,29 @@ async function smoke(browser, width, height) {
 				body.expected?.harness !== state.harness || body.expected?.status !== state.status ||
 				body.expected?.prompt !== (state.prompt?.fingerprint ?? null)) checks.push(action + ' omitted confirmation state')
 		}
+		// A state update can arrive before the server rejects an in-flight command.
+		// Retain the text and show what failed, without replaying the request.
+		let release
+		const pending = new Promise(resolve => { release = resolve })
+		await page.route('**/api/run-bang', async route => {
+			await pending
+			await route.fulfill({ status: 409, json: { error: 'Review the action again.' } })
+		}, { times: 1 })
+		await menu.tap()
+		await page.tap('#menu-body [data-slash-sheet]')
+		await page.fill('#slash-custom-input', '! echo retained')
+		await page.tap('#slash-custom-form button')
+		const submitted = page.waitForRequest('**/api/run-bang')
+		await page.tap('#run-bang-go')
+		await submitted
 		Object.assign(rows[1], { status: 'done', prompt: null })
 		await refresh()
+		release()
+		await page.locator('#toast', { hasText: 'Review the action again.' }).waitFor({ state: 'visible' })
+		assert.equal(await page.innerText('#run-bang-preview'), 'echo retained')
+		assert.match(await page.innerText('#run-bang-go'), /Run in Claude/)
+		assert(await page.isVisible('#sheet-run-bang'))
+		await page.keyboard.press('Escape')
 		await menu.tap()
 		await page.waitForSelector('#menu-body [data-slash-sheet]')
 		Object.assign(rows[1], { status: 'shell', harness: 'shell', model: null, note: 'shell' })
