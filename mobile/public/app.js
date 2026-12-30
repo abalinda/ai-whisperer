@@ -4907,9 +4907,10 @@ async function loadQuotas(node, force = false) {
 
 function quotaRow(b) {
 	const label = b.window === '5h' ? '5-hour' : b.window === 'weekly' ? 'Weekly' : b.name || b.id
-	const pct = Number.isFinite(b.remainingFraction) ? Math.round(Math.min(1, Math.max(0, b.remainingFraction)) * 100) : null
+	const pct = Number.isFinite(b.remainingFraction) ? Math.min(1, Math.max(0, b.remainingFraction)) * 100 : null
 	const reset = b.resetTime ? 'Resets in ' + formatResetIn(b.resetTime) : b.resetLabel ? 'Resets ' + b.resetLabel : ''
-	const value = b.disabled ? 'Disabled' : pct == null ? 'Unavailable' : pct === 0 ? 'Exhausted' : pct + '% left'
+	const value = b.disabled ? 'Disabled' : pct == null ? 'Unavailable' : pct === 0 ? 'Exhausted'
+		: pct < 1 ? '&lt;1% left' : pct > 99 && pct < 100 ? '&gt;99% left' : Math.round(pct) + '% left'
 	const bar = b.disabled || pct == null ? '' : `<div class="bar"><i class="${pct === 0 ? 'hot' : pct < 25 ? 'warn' : 'ok'}" style="width:${pct}%"></i></div>`
 	return `<div class="quota-row">
 		<div class="quota-row-head"><span>${esc(label)}</span><span>${value}</span></div>
