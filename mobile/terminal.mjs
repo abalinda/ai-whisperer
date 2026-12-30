@@ -2,6 +2,16 @@
 import { spawn } from 'node:child_process'
 import WebSocket from './vendor/ws/index.js'
 
+// Older clients did not include their preview. For a confirmed action, only
+// accept the same terminal, agent, execution state and outstanding question.
+export function requireConfirmedState(session, expected, created, terminalId) {
+	if (expected === undefined) return
+	if (session && expected && (created == null || session.created === created) &&
+		(!terminalId || session.terminalId === terminalId) && session.harness === expected.harness &&
+		session.status === expected.status && (session.prompt?.fingerprint ?? null) === expected.prompt) return
+	throw Object.assign(new Error('The session changed. Review the action again.'), { status: 409 })
+}
+
 // Credentials never enter the URL, protocol list, process arguments or logs.
 // Browsers send the primary cookie automatically. A different origin needs an
 // explicitly allowed origin AND the destination's own bearer token.

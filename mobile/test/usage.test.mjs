@@ -56,6 +56,24 @@ test('Claude /usage captures plan limits and local reset labels, not arbitrary C
 	assert.ok(!JSON.stringify(usage).includes('private'))
 })
 
+test('Claude keeps the all-model window when a weekly heading has a status badge', () => {
+	const usage = claudeLimits(`Current week (all models) · private badge
+  ██████ 34% used
+  Resets Mar 4 at 9am (UTC) · day 3 of 7
+
+  Current week (Fable)
+  ██ 10% used
+  Resets Mar 4 at 9am (UTC)
+
+  Current week summary · unrelated
+  70% used`)
+	assert.deepEqual(usage.groups[0].buckets.map(b => [b.name, Math.round(b.remainingFraction * 100), b.resetLabel]), [
+		['Weekly', 66, 'Mar 4 at 9am (UTC)'],
+		['Weekly · Fable', 90, 'Mar 4 at 9am (UTC)'],
+	])
+	assert.ok(!JSON.stringify(usage).includes('private'))
+})
+
 test('Claude trust and auth prompts give user actions, never made-up usage', () => {
 	assert.equal(claudeLimits('Loading usage…'), null)
 	assert.equal(claudeLimits('No limits here 73% used'), null)

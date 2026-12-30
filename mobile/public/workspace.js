@@ -87,7 +87,7 @@ function createWorkspace() {
 		const handle = $('sidebar-resize')
 		const min = 226, max = 440
 		const toggle = $('sidebar-toggle')
-		const filter = $('sidebar-filter')
+		const filters = [$('sidebar-filter'), $('phone-filter')]
 		function resize(width) {
 			const size = Math.max(min, Math.min(max, Math.round(width)))
 			app.style.setProperty('--sidebar-width', size + 'px')
@@ -129,7 +129,10 @@ function createWorkspace() {
 			item.title = item.textContent.trim()
 			item.setAttribute('aria-label', item.title)
 		}
-		filter.onclick = () => filter.setAttribute('aria-expanded', $('list').classList.toggle('filtering'))
+		for (const button of filters) button.onclick = () => {
+			const expanded = $('list').classList.toggle('filtering')
+			for (const toggle of filters) toggle.setAttribute('aria-expanded', expanded)
+		}
 		return visible => { show(visible); saveSettings() }
 	}
 	function edit(open) {

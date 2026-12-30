@@ -18,7 +18,7 @@ import { generateVapidKeys, sendPush } from './push.mjs'
 import { openVoiceSocket } from './voice-stream.mjs'
 import { createWorkspaceStore } from './workspace-store.mjs'
 import { cmuxPanes, cmuxRequest } from './adapters/cmux.mjs'
-import { installSockets, openTerminal } from './terminal.mjs'
+import { installSockets, openTerminal, requireConfirmedState } from './terminal.mjs'
 import {
 	AGY_MODES,
 	addAgyRecord,
@@ -2241,13 +2241,39 @@ async function paneOf(id, allowCmux = false) {
 	return pane
 }
 
-async function writablePane(id, created, terminalId, allowCmux = false) {
+async function matchingPane(id, created, terminalId, allowCmux = false) {
 	const pane = await paneOf(id, allowCmux)
 	if (pane.transport === 'cmux' && terminalId !== pane.terminalId) throw new Error('Reopen this cmux terminal before sending.')
-	if (pane.synchronized) throw new Error('Turn off synchronized panes before sending input.')
 	if ((created != null && pane.created !== created) || (terminalId && pane.terminalId !== terminalId))
 		throw Object.assign(new Error('This session changed. Reopen it before sending.'), { status: 409 })
 	return pane
+}
+
+async function writablePane(id, created, terminalId, allowCmux = false) {
+	const pane = await matchingPane(id, created, terminalId, allowCmux)
+	if (pane.synchronized) throw new Error('Turn off synchronized panes before sending input.')
+	return pane
+}
+
+// Cancellation removes metadata. Waiting for a terminal write here would
+// let the watcher dispatch the item before its cancellation can be observed.
+function runPaneAction({ pane, created, terminalId, cancel }, perform) {
+	if (cancel) return matchingPane(pane, created, terminalId).then(perform)
+	return enqueuePane(pane, async () => perform(await writablePane(pane, created, terminalId)))
+}
+
+// A cancellation can overtake a request that is waiting for the pane or
+// checking the prompt. Invalidate only the requests already in flight.
+const activeSwitchUpdates = new Set()
+function runSwitchAction(request, perform) {
+	if (request.cancel) return runPaneAction(request, perform)
+	const update = { pane: request.pane, cancelled: false }
+	activeSwitchUpdates.add(update)
+	return runPaneAction(request, pane => perform(pane, update)).finally(() => activeSwitchUpdates.delete(update))
+}
+
+function noLongerPending() {
+	return Object.assign(new Error('This action is no longer pending. It may have already started.'), { status: 409 })
 }
 
 async function serveStatic(res, name, version) {
@@ -2386,16 +2412,18 @@ const routes = {
 		}
 	},
 	// Applied at once at the idle prompt; while the agent works or asks something, it waits for the turn to end.
-	'POST switch': async ({ pane, model, effort, cancel }) => {
-		const paneInfo = await paneOf(pane)
+	'POST switch': request => runSwitchAction(request, async (paneInfo, update) => {
+		const { pane, model, effort, cancel, created, terminalId, expected } = request
 		if (cancel) {
-			pendingSwitch.delete(pane)
+			if (!pendingSwitch.delete(pane)) throw noLongerPending()
+			for (const change of activeSwitchUpdates) if (change.pane === pane) change.cancelled = true
 			persistRuntime()
 			const { t } = await transcriptState(paneInfo).catch(() => ({ t: null }))
 			return { cancelled: true, ...(await modelState(paneInfo, t)) }
 		}
 		if (!model && !effort) throw new Error('Pick a model or an effort level.')
 		const s = (await sessions()).find((x) => x.id === pane)
+		requireConfirmedState(s, expected, created, terminalId)
 		if (s?.harness === 'codex') throw new Error('Use /model in the Codex terminal.')
 		const isAgy = s?.harness === 'agy'
 		const isClaudeCmd = paneInfo.command === 'claude' || /^\d+\.\d+/.test(paneInfo.command) || launched.has(pane)
@@ -2409,14 +2437,15 @@ const routes = {
 			if (model && !MODELS.has(model)) throw new Error('Pick a model from the list.')
 			if (effort && !EFFORTS.has(effort)) throw new Error('Pick an effort level from the list.')
 		}
-		const wanted = { ...pendingSwitch.get(pane), ...(model && { model }), ...(effort && { effort }) }
 		const idleReady =
 			s.status === 'done' ||
 			(s.status === 'running' && (isAgy || (isClaudeCmd && hasIdlePrompt(await captureTailLines(pane, 10)))))
+		if (update.cancelled) throw Object.assign(new Error('This model change was cancelled.'), { status: 409 })
+		const wanted = { ...pendingSwitch.get(pane), ...(model && { model }), ...(effort && { effort }) }
 		if (idleReady) {
 			pendingSwitch.delete(pane)
 			persistRuntime()
-			const result = await enqueuePane(pane, () => (isAgy ? applyAgySwitch(pane, wanted) : applySwitch(pane, wanted)))
+			const result = await (isAgy ? applyAgySwitch(pane, wanted) : applySwitch(pane, wanted))
 			const { t } = await transcriptState(paneInfo).catch(() => ({ t: null }))
 			return { applied: true, ...result, ...(await modelState(paneInfo, t)) }
 		}
@@ -2424,7 +2453,7 @@ const routes = {
 		persistRuntime()
 		const { t } = await transcriptState(paneInfo).catch(() => ({ t: null }))
 		return { applied: false, ...(await modelState(paneInfo, t)) }
-	},
+	}),
 	'POST shell': async ({ folder, cols, from }) => {
 		// The user may have changed directories since the last state event.
 		// Inherit only a configured folder from the same live terminal.
@@ -2478,16 +2507,14 @@ const routes = {
 			})
 		})
 	},
-	'POST run-bang': async ({ pane, command, cancel, created, terminalId }) => {
-		await writablePane(pane, created, terminalId)
+	'POST run-bang': request => runPaneAction(request, async () => {
+		const { pane, command, cancel, created, terminalId, expected } = request
 		if (cancel) {
-			if (cancel === true) {
-				pendingBang.delete(pane)
-			} else {
-				const rest = (pendingBang.get(pane) || []).filter((item) => item.id !== cancel)
-				if (rest.length) pendingBang.set(pane, rest)
-				else pendingBang.delete(pane)
-			}
+			const list = pendingBang.get(pane) || []
+			const rest = cancel === true ? [] : list.filter(item => item.id !== cancel)
+			if (list.length === rest.length) throw noLongerPending()
+			if (rest.length) pendingBang.set(pane, rest)
+			else pendingBang.delete(pane)
 			persistRuntime()
 			return { ok: true, cancelled: true, pendingBang: pendingBang.get(pane) || [] }
 		}
@@ -2500,6 +2527,7 @@ const routes = {
 		if (!cmd) throw new Error('Command is empty.')
 		if (Buffer.byteLength(cmd, 'utf8') > 16 * 1024) throw new Error('Command is too large (max 16 KB).')
 		const s = (await sessions()).find((x) => x.id === pane)
+		requireConfirmedState(s, expected, created, terminalId)
 		if (!s) throw Object.assign(new Error('That session is gone.'), { status: 404 })
 		if (s.harness === 'codex') throw new Error('Use the Codex terminal for commands.')
 		// Only hold server-side while a permission/choice prompt is open so raw keys never hit the dialog.
@@ -2514,9 +2542,9 @@ const routes = {
 			return { ok: true, mode: 'queued', queued: true, id: item.id, command: cmd, pendingBang: list }
 		}
 		const isShell = s.status === 'shell'
-		await enqueuePane(pane, () => sendBang(pane, cmd, isShell))
+		await sendBang(pane, cmd, isShell)
 		return { ok: true, mode: isShell ? 'shell' : 'bang', queued: false, command: cmd }
-	},
+	}),
 	'POST key': async ({ pane, key, created, terminalId }) => {
 		if (!Object.hasOwn(KEYS, key)) throw new Error('Unknown key.')
 		await enqueuePane(pane, async () => {

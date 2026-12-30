@@ -55,7 +55,9 @@ These controls describe the web interface on phones and desktop browsers. Run th
 
 - Desktop opens an [interactive terminal](docs/terminal.md). Type directly at the CLI prompt. The microphone opens voice capture and the pencil opens a draft. Esc hides the draft and returns to the terminal. Use **New → Open a shell** or select a running session. Split right or down to view up to four panes. The last active session and layout return on this device when the hosts reconnect.
 - Drag the sidebar edge to resize it or double-click to reset. ⌘B toggles the sidebar. ⌘K opens Find session, where you can search, sort and filter by project, machine or activity.
-- Phones open agent sessions in Chat by default. Each device remembers the view you choose. Shells and agents without a readable transcript show a terminal.
+- Phones open agent sessions in Chat by default. The terminal icon switches views. Each device remembers your choice. Shells and agents without a readable transcript show a terminal.
+- On a phone, tap the sliders beside Search to filter by machine or project and choose the session order. Tap the starter field to choose where to send a new request, or use **+** to review permissions and model options.
+- Tap **•••** on a session for actions. In Chat, the same menu holds model controls, commands and terminal keys where available. **Settings → Machines** expands each host’s details. Subscription usage is just below.
 - Closing the last tab for a session sends it to **History** on this device. The process stays alive until you end it.
 - For the phone, open Settings for PWA installation. See the [Whisperer sidebar and shortcuts](../whisperer/README.md) for the Mac terminal.
 
@@ -196,7 +198,7 @@ By default, hosts offer the standard permission modes. On a trusted host, set `B
 
 ### Tests
 
-Run `node --test test/*.test.mjs`. With Playwright and Chromium available, run `node test/workspace-smoke.cjs`, `node test/desktop-smoke.cjs`, `node test/chat-smoke.cjs`, `node test/voice-smoke.cjs` and `node test/terminal-tools-smoke.cjs`. Each script also accepts a path to playwright-core.
+Run `node --test test/*.test.mjs`. With Playwright and Chromium available, run `node test/workspace-smoke.cjs`, `node test/desktop-smoke.cjs`, `node test/phone-smoke.cjs`, `node test/chat-smoke.cjs`, `node test/voice-smoke.cjs` and `node test/terminal-tools-smoke.cjs`. Each script also accepts a path to playwright-core.
 
 ## Environment Variables
 
