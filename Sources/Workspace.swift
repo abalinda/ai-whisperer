@@ -13340,12 +13340,19 @@ final class Workspace: Identifiable, ObservableObject, FilePreviewTabMetadataHos
 
     private func createTerminalToRight(of anchorTabId: TabID, inPane paneId: PaneID) {
         let sourcePanelId = panelIdFromSurfaceId(anchorTabId)
-        guard let newPanel = newTerminalSurface(
-            inPane: paneId,
-            focus: true,
-            inheritWorkingDirectoryFallback: true,
-            workingDirectoryFallbackSourcePanelId: sourcePanelId
-        ) else { return }
+        let panel: TerminalPanel?
+        if WhispererBridge.isEnabled {
+            guard let sourcePanelId, self.paneId(forPanelId: sourcePanelId) == paneId else { return }
+            panel = newWhispererTab(inPane: paneId, anchor: sourcePanelId)
+        } else {
+            panel = newTerminalSurface(
+                inPane: paneId,
+                focus: true,
+                inheritWorkingDirectoryFallback: true,
+                workingDirectoryFallbackSourcePanelId: sourcePanelId
+            )
+        }
+        guard let newPanel = panel else { return }
         let targetIndex = insertionIndexToRight(of: anchorTabId, inPane: paneId)
         _ = reorderSurface(panelId: newPanel.id, toIndex: targetIndex)
     }

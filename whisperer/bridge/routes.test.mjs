@@ -135,6 +135,27 @@ test('a stale menu selection or an old probe cannot launch a client, even if sti
 	assert.equal(plan(dir, args, now), undefined)
 })
 
+test('a probe published while the launch snapshot is read is current, not future-dated', t => {
+	const { dir, targets } = fixture(t)
+	targets({ hetzner: 'example' })
+	const { route } = readTargets(dir)[1]
+	let clock = Date.now()
+	const next = clock + 1
+	const file = path.join(dir, 'sessions.json')
+	const row = { id: '%7', pid: 44, created: 9000, node: 'hetzner', evidence: 'a'.repeat(24) }
+	const args = ['attach', 'hetzner', route, 'hetzner:44:%7:9000', row.evidence]
+	const read = fs.readFileSync
+	t.mock.method(Date, 'now', () => clock)
+	t.mock.method(fs, 'readFileSync', (name, ...rest) => {
+		if (name !== file) return read(name, ...rest)
+		clock = next
+		return JSON.stringify({ version: 1, updatedAt: next,
+			machines: [{ node: 'hetzner', route, online: true, updatedAt: next, sessions: [row] }] })
+	})
+	assert.equal(plan(dir, args)?.exe, 'ssh')
+	assert.equal(plan(dir, args, next - 1), undefined)
+})
+
 test('only bounded error categories and resource fields are forwarded', async () => {
 	for (const [error, kind] of [[{ killed: true }, 'timeout'], [{ code: 127 }, 'tool'],
 		[{ stderr: 'Connection refused' }, 'unreachable'], [{ stderr: 'Permission denied' }, 'auth']]) {
@@ -146,4 +167,44 @@ test('only bounded error categories and resource fields are forwarded', async ()
 	assert.ok(!JSON.stringify(sample).includes(os.homedir()))
 	const bad = await poll({ ...host, args: ['-e', 'console.log("bad")'] })
 	assert.equal(bad.failure, 'invalid')
+})
+
+test('queued attach waits for a slow first probe and revalidates the returned checkout', async t => {
+	const { home, dir, targets, stub } = fixture(t)
+	targets({ boat: 'bx_restore' })
+	const { route } = readTargets(dir)[1]
+	const evidence = 'a'.repeat(24)
+	const row = { node: 'boat', id: '%7', pid: 44, created: 9000, harness: 'shell', status: 'shell', session: 'demo', evidence }
+	const args = ['attach', 'boat', route, 'boat:44:%7:9000', evidence]
+	const now = Date.now()
+	fs.writeFileSync(path.join(dir, 'sessions.json'), JSON.stringify({ version: 1, updatedAt: now,
+		machines: [{ node: 'boat', route, online: true, updatedAt: now, sessions: [row] }] }))
+	assert.equal(plan(dir, args).exe, 'boat')
+	stub('boat', [
+		'if [ "$3" = "-t" ]; then echo "$4" >> "$HOME/attached"; exit 0; fi',
+		'while [ ! -f "$HOME/ready" ]; do /bin/sleep 0.04; done',
+		"echo '" + JSON.stringify([row]) + "'",
+	].join('\n'))
+	const client = parent(home)
+	const ready = path.join(home, 'ready')
+	try {
+		await client.wait(events => events.some(e => e.snapshot?.machines.some(
+			m => m.node === 'boat' && m.route === route && m.failure === 'connecting')))
+		const launch = values => {
+			const child = spawn(process.execPath, [path.join(path.dirname(bridge), 'launch.mjs'), ...values],
+				{ env: { PATH: home, HOME: home }, timeout: 5000 })
+			return once(child, 'close')
+		}
+		const exact = launch(args)
+		const changed = launch([...args.slice(0, -1), 'b'.repeat(24)])
+		await delay(400)
+		assert.equal(fs.existsSync(path.join(home, 'attached')), false)
+		fs.writeFileSync(ready, '')
+		assert.deepEqual(await changed, [1, null])
+		assert.deepEqual(await exact, [0, null])
+		assert.equal(fs.readFileSync(path.join(home, 'attached'), 'utf8'), 'bx_restore\n')
+	} finally {
+		fs.writeFileSync(ready, '')
+		await client.close()
+	}
 })

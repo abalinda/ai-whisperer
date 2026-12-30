@@ -29,6 +29,13 @@ class InfoPlistTests(unittest.TestCase):
         self.assertIn("com.cmux.cloud-sidebar-row", identifiers)
         self.assertIn("com.splittabbar.tabtransfer", identifiers)
         self.assertIn("com.cmux.sidebar-tab-reorder", identifiers)
+        whisperer = [
+            entry["UTTypeConformsTo"]
+            for entry in info["UTExportedTypeDeclarations"]
+            if entry["UTTypeIdentifier"] == "com.cmuxterm.whisperer-row"
+        ]
+        self.assertEqual(len(whisperer), 1)
+        self.assertIn("public.data", whisperer[0])
 
 
 if __name__ == "__main__":

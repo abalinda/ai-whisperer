@@ -58,8 +58,12 @@ struct SidebarPreview {
             print("FAIL opening a machine inspector requests terminal focus")
             exit(1)
         }
+        guard cmuxWindowShouldOwnCloseShortcut(inspector) else {
+            print("FAIL the inspector cannot own its close shortcut")
+            exit(1)
+        }
         inspector.close()
-        print("PASS machine inspection leaves terminal focus in place")
+        print("PASS machine inspection leaves terminal focus in place and owns close when key")
         let workspace = UUID()
         let row = sample[0].sessions[0]
         let tabs = [WhispererTab(workspaceID: workspace, stableWorkspaceID: workspace, panelID: UUID(),

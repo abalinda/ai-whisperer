@@ -2,18 +2,34 @@
 // the config and fresh probe at execution time, including restored terminals.
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
+import { setTimeout as delay } from 'node:timers/promises'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { directory, evidenceCode, quote, readTargets, transport } from './routes.mjs'
 
-export function plan(dir, [action, node, route, target, expected, ...extra], now = Date.now()) {
+const connecting = Symbol('first probe')
+const probeWindow = 12_000
+
+export function plan(dir, args, now) {
+	const result = resolveLaunch(dir, args, now)
+	return result === connecting ? undefined : result
+}
+
+function resolveLaunch(dir, [action, node, route, target, expected, ...extra], at) {
 	const host = readTargets(dir).find(host => host.node === node && (host.route ?? 'local') === route)
 	if (!host || extra.length) return
 	const snapshot = JSON.parse(fs.readFileSync(path.join(dir, 'sessions.json'), 'utf8'))
+	// The helper may finish an atomic publication during the read.
+	const now = at ?? Date.now()
 	const current = snapshot.machines?.find(item => item.node === node && item.route === host.route)
 	const fresh = time => Number.isSafeInteger(time) && time <= now && now - time < 30_000
-	if (snapshot.version !== 1 || !fresh(snapshot.updatedAt) || !fresh(current?.updatedAt) || current.online !== true) return
+	if (snapshot.version !== 1 || !fresh(snapshot.updatedAt) || !current) return
+	// Restore may have queued a previously verified attachment just before the
+	// helper published its first, still empty probe. Never reuse that old row.
+	if (action === 'attach' && current.failure === 'connecting' && current.online === false &&
+		current.updatedAt === 0 && fresh(current.lastAttempt) && now - current.lastAttempt < probeWindow) return connecting
+	if (!fresh(current.updatedAt) || current.online !== true) return
 	let script = 'unset TMUX TMUX_PANE\n'
 	if (action === 'shell' && node !== 'mac' && /^shell-[0-9a-f]{8}$/.test(target) && expected == null) {
 		script += 'exec tmux new-session -s ' + target
@@ -37,11 +53,22 @@ export function plan(dir, [action, node, route, target, expected, ...extra], now
 	return transport(host, '/bin/sh -c ' + quote(script), true)
 }
 
+async function awaitLaunch(dir, args) {
+	const deadline = performance.now() + probeWindow
+	do {
+		// Each read checks the configured route again. A changed route, a failed
+		// probe or mismatched pane is final, and no transport is ever retried.
+		const next = resolveLaunch(dir, args)
+		if (next !== connecting) return next
+		await delay(150)
+	} while (performance.now() < deadline)
+}
+
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
 	try {
 		const args = process.argv.slice(2)
 		const review = args[0] === '--review'
-		const launch = plan(directory(review), review ? args.slice(1) : args)
+		const launch = await awaitLaunch(directory(review), review ? args.slice(1) : args)
 		if (!launch) throw new Error()
 		const child = spawn(launch.exe, launch.args, { stdio: 'inherit' })
 		const [exit] = await once(child, 'close')

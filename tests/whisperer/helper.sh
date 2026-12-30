@@ -31,6 +31,16 @@ if [[ ! -d "$sdk" ]]; then sdk="$(xcrun --sdk macosx --show-sdk-path)"; fi
 sed 's#FileManager.default.homeDirectoryForCurrentUser#URL(fileURLWithPath: CommandLine.arguments[1])#g' \
     Sources/Whisperer/WhispererSession.swift > "$out/Session.swift"
 sed 's/UserDefaults.standard/HelperCheck.defaults/g' Sources/Whisperer/WhispererBridge.swift > "$out/Bridge.swift"
-swiftc -swift-version 6 -sdk "$sdk" "$out/Session.swift" "$out/Bridge.swift" \
+# Exercise the live attachment callback and the portion of permanent close
+# that retires panel state before the app's global services run.
+{
+    echo 'import Foundation'
+    sed -n '/^extension TerminalPanel {/,/^}/p' Sources/Whisperer/WhispererWorkspace.swift
+    echo 'extension TerminalPanel {'
+    sed -n '/^    func close() {/,/GlobalSearchCoordinator.shared.purgePanel/{ /GlobalSearchCoordinator.shared.purgePanel/!p; }' Sources/Panels/TerminalPanel.swift
+    echo '    }'
+    echo '}'
+} > "$out/Panel.swift"
+swiftc -swift-version 6 -sdk "$sdk" "$out/Session.swift" "$out/Bridge.swift" "$out/Panel.swift" \
     Sources/Whisperer/Whisperer{Route,Usage,Worker,Attach,Binding}.swift tests/whisperer/HelperCheck.swift -o "$bundle/MacOS/Review"
 CMUXTERM_REPO_ROOT="$out/inherited" "$bundle/MacOS/Review" "$out/current"

@@ -16,7 +16,14 @@ bash tests/whisperer/terminal.sh
 "$out/sidebar"
 "${compile[@]}" "${shared[@]}" tests/whisperer/AttachmentCheck.swift -o "$out/attach"
 python3 tests/whisperer/attachment.py "$out/attach"
-"${compile[@]}" "${shared[@]}" Sources/Whisperer/Whisperer{Drag,MachineDetails,UsageView,ModeBar,InspectorWindow,Sidebar}.swift tests/whisperer/SidebarPreview.swift -o "$out/preview"
+# Compile the same auxiliary-window close router that the app uses for Cmd+W.
+{
+    echo 'import AppKit'
+    sed -n '/^private let cmuxAuxiliaryWindowIdentifiers:/,/^]/p' Sources/cmuxApp.swift
+    echo '@MainActor'
+    sed -n '/^func cmuxWindowShouldOwnCloseShortcut(/,/^}/p' Sources/cmuxApp.swift
+} > "$out/Window.swift"
+"${compile[@]}" "${shared[@]}" Sources/Whisperer/Whisperer{Drag,MachineDetails,UsageView,ModeBar,InspectorWindow,Sidebar}.swift "$out/Window.swift" tests/whisperer/SidebarPreview.swift -o "$out/preview"
 "$out/preview" "$out/narrow.png" light 230
 "$out/preview" "$out/wide.png" dark 285
 python3 scripts/wire-app-sources.py --check Sources/Whisperer/*.swift
