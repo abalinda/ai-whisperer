@@ -11,6 +11,11 @@ planner=Packages/macOS/CmuxFoundation/Sources/CmuxFoundation/SidebarDrop
     sed '/^import CmuxWorkspaces$/d' Sources/SidebarWorkspaceRenderItem.swift
     sed -n '/^enum WorkspaceShortcutMapper {/,/^}/p' Sources/App/TerminalDirectoryOpenSupport.swift
     echo "extension TabManager {"
+    coordinator=Packages/macOS/CmuxWorkspaces/Sources/CmuxWorkspaces/Coordinators/WorkspaceReorderCoordinator.swift
+    sed -n '/^    public func sidebarReorderUsesTopLevelRows(/,/^    }/p; /^    public func sidebarReorderWorkspaceIds(/,/^    }/p; /^    public func reorderSidebarWorkspace(/,/^    }/p' "$coordinator"
+    echo '    func drop(_ action: WhispererAction) { switch action {'
+    sed -n '/^        case .moveWorkspace(/,/^        case .rename(/{ /^        case .rename(/!p; }' Sources/Whisperer/WhispererWorkspace.swift
+    echo '        default: preconditionFailure("Expected workspace move") } }'
     sed -n '/^    private func whispererDropIndex(/,/^    }/p; /^    func whispererDropAllowed(/,/^    }/p' Sources/Whisperer/WhispererWorkspace.swift
     echo "}"
 } > "$out/Navigation.swift"

@@ -25,7 +25,24 @@ struct WorkspaceGroup {
         for i in tabs.indices where changed.contains(tabs[i].id) { tabs[i].isPinned = pinned }
         return changed
     }
-    func sidebarReorderWorkspaceIds(forDraggedWorkspaceId: UUID, targetWorkspaceId: UUID) -> [UUID] { tabs.map(\.id) }
+    var model: TabManager { self }
+    func isWorkspaceGroupHeader(_ id: UUID) -> Bool { workspaceGroups.contains { $0.anchorWorkspaceId == id } }
+    func isWorkspaceGroupAnchor(_ id: UUID) -> Bool { isWorkspaceGroupHeader(id) }
+    func sidebarTopLevelWorkspaceIdsIncludingEmptyGroups(promotingWorkspaceId id: UUID?) -> [UUID] {
+        tabs.filter { $0.groupId == nil || $0.id == id || isWorkspaceGroupHeader($0.id) }.map(\.id)
+    }
+
+    // Capture which native mutation owns the planned index. Group promotion
+    // has a different index space from a reorder inside an expanded group.
+    var committed: (id: UUID, index: Int, top: Bool)?
+    func reorderTopLevelWorkspaceItem(tabId: UUID, toIndex: Int, promotesGroupedWorkspace: Bool) -> Bool {
+        committed = (tabId, toIndex, promotesGroupedWorkspace)
+        return true
+    }
+    func reorderWorkspace(tabId: UUID, toIndex: Int, isDragOperation: Bool, explicitGroupId: UUID?) -> Bool {
+        committed = (tabId, toIndex, false)
+        return true
+    }
     func sidebarReorderPinnedWorkspaceIds(forDraggedWorkspaceId: UUID, targetWorkspaceId: UUID) -> Set<UUID> {
         Set(tabs.filter(\.isPinned).map(\.id))
     }
@@ -60,6 +77,29 @@ struct NavigationCheck {
         precondition(!manager.whispererDropAllowed(c, a, true))
         precondition(manager.whispererDropAllowed(c, a, false))
         print("PASS native pin, unpin, drop edges, pinned and group boundaries, stale targets and no-ops")
+
+        let grouped = TabManager()
+        let anchor = Workspace(), last = Workspace()
+        let expanded = WorkspaceGroup(anchorWorkspaceId: anchor.id, isCollapsed: false)
+        grouped.workspaceGroups = [expanded]
+        var header = anchor
+        header.groupId = expanded.id
+        let child = Workspace(groupId: expanded.id), sibling = Workspace(groupId: expanded.id)
+        grouped.tabs = [header, child, sibling, last]
+        var dropFailures = 0
+        func move(_ id: UUID, below target: UUID, index: Int, top: Bool) {
+            grouped.committed = nil
+            grouped.drop(.moveWorkspace(id, target, false))
+            let ok = grouped.committed.map { $0.id == id && $0.index == index && $0.top == top } == true
+            print(ok ? "PASS" : "FAIL", "commit grouped drop", index, "top-level", top)
+            if !ok { dropFailures += 1 }
+        }
+        move(sibling.id, below: last.id, index: 2, top: true)
+        move(child.id, below: sibling.id, index: 2, top: false)
+        let extra = Workspace()
+        grouped.tabs.append(extra)
+        move(extra.id, below: header.id, index: 1, top: true)
+        if dropFailures != 0 { exit(1) }
 
         func checkDigits(_ expected: [UUID]) {
             let groups = Dictionary(uniqueKeysWithValues: manager.workspaceGroups.map { ($0.id, $0) })
