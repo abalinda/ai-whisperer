@@ -2993,11 +2993,15 @@ document.addEventListener('click', async (e) => {
 		return openSubagentSheet(t.dataset.openSubagent)
 	}
 	if (t.dataset.cancelBang) {
-		const parsed = parsePaneKey(S.pane)
-		if (!parsed) return
-		await api('run-bang', { pane: parsed.paneId, cancel: t.dataset.cancelBang }, parsed.nodeId).catch((error) => toast(error.message))
-		toast('Queued command cancelled')
-		return NodeManager.refreshState(NodeManager.get(parsed.nodeId))
+		const s = byKey(S.pane)
+		if (!s) return
+		try {
+			await api('run-bang', { ...confirmedPane(s), cancel: t.dataset.cancelBang }, s.nodeId)
+			toast('Queued command cancelled')
+		} catch (error) {
+			return toast(error.message)
+		}
+		return NodeManager.refreshState(NodeManager.get(s.nodeId))
 	}
 	if (t.dataset.answer) return answer(t.dataset.answer, t.dataset.key, t.dataset.fp)
 	if (t.dataset.keyPress) return pressKey(t.dataset.keyPress)

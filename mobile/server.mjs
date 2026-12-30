@@ -2262,6 +2262,16 @@ function runPaneAction({ pane, created, terminalId, cancel }, perform) {
 	return enqueuePane(pane, async () => perform(await writablePane(pane, created, terminalId)))
 }
 
+// A cancellation can overtake a request that is waiting for the pane or
+// checking the prompt. Invalidate only the requests already in flight.
+const activeSwitchUpdates = new Set()
+function runSwitchAction(request, perform) {
+	if (request.cancel) return runPaneAction(request, perform)
+	const update = { pane: request.pane, cancelled: false }
+	activeSwitchUpdates.add(update)
+	return runPaneAction(request, pane => perform(pane, update)).finally(() => activeSwitchUpdates.delete(update))
+}
+
 function noLongerPending() {
 	return Object.assign(new Error('This action is no longer pending. It may have already started.'), { status: 409 })
 }
@@ -2402,10 +2412,11 @@ const routes = {
 		}
 	},
 	// Applied at once at the idle prompt; while the agent works or asks something, it waits for the turn to end.
-	'POST switch': request => runPaneAction(request, async paneInfo => {
+	'POST switch': request => runSwitchAction(request, async (paneInfo, update) => {
 		const { pane, model, effort, cancel, created, terminalId, expected } = request
 		if (cancel) {
 			if (!pendingSwitch.delete(pane)) throw noLongerPending()
+			for (const change of activeSwitchUpdates) if (change.pane === pane) change.cancelled = true
 			persistRuntime()
 			const { t } = await transcriptState(paneInfo).catch(() => ({ t: null }))
 			return { cancelled: true, ...(await modelState(paneInfo, t)) }
@@ -2426,10 +2437,11 @@ const routes = {
 			if (model && !MODELS.has(model)) throw new Error('Pick a model from the list.')
 			if (effort && !EFFORTS.has(effort)) throw new Error('Pick an effort level from the list.')
 		}
-		const wanted = { ...pendingSwitch.get(pane), ...(model && { model }), ...(effort && { effort }) }
 		const idleReady =
 			s.status === 'done' ||
 			(s.status === 'running' && (isAgy || (isClaudeCmd && hasIdlePrompt(await captureTailLines(pane, 10)))))
+		if (update.cancelled) throw Object.assign(new Error('This model change was cancelled.'), { status: 409 })
+		const wanted = { ...pendingSwitch.get(pane), ...(model && { model }), ...(effort && { effort }) }
 		if (idleReady) {
 			pendingSwitch.delete(pane)
 			persistRuntime()
