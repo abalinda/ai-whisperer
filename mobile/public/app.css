@@ -915,7 +915,8 @@ body.kb-open .composer { padding-bottom: 6px; }
 	.list-dock { padding:8px 12px 6px; border:0 }
 	#list-dock:not(:focus-within, :has(.go.ready, .voice-bar:not(.hidden), .sendbar:not(.hidden))) .quick-launch-bar { display:none }
 	.ask:not(.submitting) .go:not(.ready), .composer:not(.submitting) .send:disabled { display:none }
-	.ql-pill { margin:0; min-height:44px; min-width:0; padding-inline:8px; gap:3px; flex:1 1 auto; justify-content:center; font:500 13px var(--sans); letter-spacing:normal; text-transform:none }
+	.ql-pill { margin:0; min-height:44px; min-width:82px; padding-inline:8px; gap:3px; flex:1 1 auto; justify-content:center; font:500 13px var(--sans); letter-spacing:normal; text-transform:none }
+	.quick-launch-bar:has(> :nth-child(4)) .ql-picker:has([data-ql-folder]) { flex-basis:25% }
 	.ql-pill strong { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:550 }
 	.tabbar { padding-top:4px; border:0 }
 	.tabbar button { min-height:46px; font-size:11px; min-width:58px; justify-content:center }

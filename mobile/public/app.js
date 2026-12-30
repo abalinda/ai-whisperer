@@ -233,6 +233,9 @@ function topOpenSheet() {
 
 function closeSheet(sheet) {
 	if (!sheet) return
+	if (sheet === paneTool?.sheet) paneTool = null
+	if (sheet.id === 'sheet-model') S.modelDraft = null
+	if (sheet.id === 'sheet-run-bang') S.runBangCmd = null
 	if (sheet.id === 'sheet-history') workspace.clearHistoryView()
 	if (sheet.id === 'sheet-confirm') return closeConfirm(false)
 	if (sheet.id === 'sheet-subagent') stopSubagentWatch()
@@ -899,6 +902,43 @@ function readHistory() {
 const workspace = createWorkspace()
 const readingHistory = readHistory()
 const readingKey = (s) => JSON.stringify([s.key, s.created, NodeManager.get(s.nodeId)?.url])
+
+// An agent can exit into a shell without the underlying pane changing.
+const actionTarget = s => s && JSON.stringify([readingKey(s), s.terminalId, s.transport, s.harness, s.status === 'shell'])
+let paneTool = null
+let sessionMenu = null
+
+function openPaneTool(id, session) {
+	const sheet = $(id)
+	paneTool = { sheet, target: actionTarget(session) }
+	sheet.classList.remove('hidden')
+}
+
+function menuMatches(menu, session) {
+	return menu && session && menu.pane === S.pane && menu.view === S.view &&
+		menu.target === actionTarget(session) && (!menu.inPane || menu.canCycle === (session.status === 'done'))
+}
+
+function dismissStaleActions() {
+	if (sessionMenu && !menuMatches(sessionMenu, byKey(sessionMenu.key))) closeSheet($('sheet-menu'))
+	if (paneTool && paneTool.target !== actionTarget(byKey(S.pane))) closeSheet(paneTool.sheet)
+}
+
+// Guard taps and keyboard submissions even if a refresh is still rendering.
+function guardPaneTool(event) {
+	const sheet = event.currentTarget
+	if (!sheet.classList.contains('hidden')) {
+		if (sheet.id === 'sheet-model' && S.modelDraft?.mode === 'launch') return
+		if (sheet === paneTool?.sheet && paneTool.target === actionTarget(byKey(S.pane))) return
+		closeSheet(sheet)
+	}
+	event.preventDefault()
+	event.stopImmediatePropagation()
+}
+for (const id of ['sheet-model', 'sheet-slash', 'sheet-run-bang']) {
+	$(id).addEventListener('click', guardPaneTool, true)
+	$(id).addEventListener('submit', guardPaneTool, true)
+}
 function saveHistory() {
 	while (readingHistory.size > 300) readingHistory.delete(readingHistory.keys().next().value)
 	try { localStorage.setItem('board-reading', JSON.stringify([...readingHistory])) } catch {}
@@ -964,6 +1004,7 @@ function openInbox() {
 }
 
 function render() {
+	dismissStaleActions()
 	const sessions = allSessions()
 	trackSessions(sessions)
 	if (workspace.update(sessions)) return
@@ -1786,7 +1827,7 @@ function openModelSheet() {
 		saving: false,
 	}
 	renderModelSheet()
-	$('sheet-model').classList.remove('hidden')
+	openPaneTool('sheet-model', s)
 }
 
 function openLaunchModelSheet() {
@@ -1889,7 +1930,7 @@ async function applyModelDraft(override = null) {
 			S.launch.model = nextFamily === d.curFamily ? '' : nextFamily
 			S.launch.effort = !nextEffortRaw || resolved.effort === d.curEffort ? '' : resolved.effort
 		}
-		$('sheet-model').classList.add('hidden')
+		closeSheet($('sheet-model'))
 		renderQuickLaunch()
 		return
 	}
@@ -1902,34 +1943,39 @@ async function applyModelDraft(override = null) {
 		if (resolved.effort && resolved.effort !== d.curEffort) change.effort = resolved.effort
 	}
 	if (!change.model && !change.effort) {
-		$('sheet-model').classList.add('hidden')
+		closeSheet($('sheet-model'))
 		return
 	}
 	d.saving = true
 	renderModelSheet()
 	const ok = await switchModel(change)
+	if (S.modelDraft !== d) return
 	d.saving = false
-	if (ok) $('sheet-model').classList.add('hidden')
+	if (ok) closeSheet($('sheet-model'))
 	else renderModelSheet()
 }
 
 async function cancelPendingSwitch() {
 	const parsed = parsePaneKey(S.pane)
-	if (!parsed) return
+	const target = actionTarget(byKey(S.pane))
+	const draft = S.modelDraft
+	if (!parsed || !target) return
 	if (S.modelDraft) {
 		S.modelDraft.saving = true
 		renderModelSheet()
 	}
 	try {
 		const res = await api('switch', { pane: parsed.paneId, cancel: true }, parsed.nodeId)
+		if (target !== actionTarget(byKey(S.pane))) return
 		S.model = { model: res.model || S.model?.model, modelId: res.modelId || S.model?.modelId || null, effort: res.effort || S.model?.effort, pendingSwitch: null }
 		toast('Queued switch cancelled')
-		$('sheet-model').classList.add('hidden')
+		if (draft && draft === S.modelDraft) closeSheet($('sheet-model'))
 		renderPane()
 		setTimeout(tick, 400)
 	} catch (error) {
+		if (target !== actionTarget(byKey(S.pane))) return
 		toast(error.message)
-		if (S.modelDraft) {
+		if (draft && draft === S.modelDraft) {
 			S.modelDraft.saving = false
 			renderModelSheet()
 		}
@@ -1938,11 +1984,13 @@ async function cancelPendingSwitch() {
 
 async function switchModel(change) {
 	const parsed = parsePaneKey(S.pane)
-	if (!parsed) return false
 	const s = byKey(S.pane)
+	if (!parsed || !s) return false
+	const target = actionTarget(s)
 	const cat = harnessCatalog(parsed.nodeId, s?.harness || 'claude')
 	try {
 		const res = await api('switch', { pane: parsed.paneId, ...change }, parsed.nodeId)
+		if (target !== actionTarget(byKey(S.pane))) return false
 		const parts = []
 		const famHit = change.model ? findFamilyInCatalog(cat, change.model) : null
 		if (change.model) parts.push(famHit?.label || change.model)
@@ -1962,12 +2010,14 @@ async function switchModel(change) {
 		setTimeout(tick, 900)
 		return true
 	} catch (error) {
-		toast(error.message)
+		if (target === actionTarget(byKey(S.pane))) toast(error.message)
 		return false
 	}
 }
 
 function openSlashSheet() {
+	const s = byKey(S.pane)
+	if (!s || s.status === 'shell') return
 	$('slash-body').innerHTML = `
 		<h2 class="label">Slash &amp; shell commands</h2>
 		<div class="slash-grid">
@@ -1979,13 +2029,13 @@ function openSlashSheet() {
 			<button type="submit" class="btn primary">Send</button>
 		</form>
 		<div class="actions"><button type="button" class="btn" data-close>Close</button></div>`
-	$('sheet-slash').classList.remove('hidden')
+	openPaneTool('sheet-slash', s)
 	if (isFinePointer()) setTimeout(() => $('slash-custom-input')?.focus(), 40)
 	$('slash-custom-form').addEventListener('submit', (e) => {
 		e.preventDefault()
 		const raw = $('slash-custom-input').value.trim()
 		if (!raw) return
-		$('sheet-slash').classList.add('hidden')
+		closeSheet($('sheet-slash'))
 		if (raw.startsWith('!')) return openRunBangSheet(raw.replace(/^!\s*/, ''))
 		sendReply(raw.startsWith('/') ? raw : `/${raw}`)
 	})
@@ -2031,14 +2081,16 @@ function openRunBangSheet(rawCmd) {
 	const goBtn = $('run-bang-go')
 	goBtn.disabled = false
 	goBtn.textContent = s.status === 'shell' ? 'Run in shell' : s.status === 'needs-you' ? 'Queue (!)' : 'Run in Claude (!)'
-	$('sheet-run-bang').classList.remove('hidden')
+	openPaneTool('sheet-run-bang', s)
 }
 
 $('run-bang-copy').addEventListener('click', () => {
 	if (!S.runBangCmd) return
+	const tool = paneTool
 	copyText(S.runBangCmd)
 		.then(() => {
-			$('sheet-run-bang').classList.add('hidden')
+			if (tool !== paneTool) return
+			closeSheet($('sheet-run-bang'))
 			toast('Copied')
 		})
 		.catch(() => toast('Could not copy.'))
@@ -2047,14 +2099,16 @@ $('run-bang-copy').addEventListener('click', () => {
 $('run-bang-go').addEventListener('click', async () => {
 	const parsed = parsePaneKey(S.pane)
 	const cmd = S.runBangCmd
-	if (!parsed || !cmd) return
+	const tool = paneTool
 	const s = byKey(S.pane)
+	if (!parsed || !cmd || !s || !tool) return
 	const goBtn = $('run-bang-go')
 	goBtn.disabled = true
 	goBtn.textContent = s?.status === 'needs-you' ? 'Queuing…' : 'Running…'
 	try {
-		const res = await api('run-bang', { pane: parsed.paneId, command: cmd }, parsed.nodeId)
-		$('sheet-run-bang').classList.add('hidden')
+		const res = await api('run-bang', { pane: parsed.paneId, created: s.created, terminalId: s.terminalId, command: cmd }, parsed.nodeId)
+		if (tool !== paneTool || tool.target !== actionTarget(byKey(S.pane))) return
+		closeSheet($('sheet-run-bang'))
 		if (res.queued) {
 			toast('Queued (!) — runs after prompt')
 			NodeManager.refreshState(NodeManager.get(parsed.nodeId)).catch(() => {})
@@ -2067,6 +2121,7 @@ $('run-bang-go').addEventListener('click', async () => {
 		}
 		setTimeout(tick, 350)
 	} catch (error) {
+		if (tool !== paneTool) return
 		toast(error.message)
 		goBtn.disabled = false
 		goBtn.textContent = s?.status === 'shell' ? 'Run in shell' : s?.status === 'needs-you' ? 'Queue (!)' : 'Run in Claude (!)'
@@ -2919,11 +2974,11 @@ document.addEventListener('click', async (e) => {
 	if (t.dataset.answer) return answer(t.dataset.answer, t.dataset.key, t.dataset.fp)
 	if (t.dataset.keyPress) return pressKey(t.dataset.keyPress)
 	if (t.dataset.slash) {
-		$('sheet-slash').classList.add('hidden')
+		closeSheet($('sheet-slash'))
 		return sendReply(t.dataset.slash)
 	}
 	if (t.dataset.prefill !== undefined) {
-		$('sheet-slash').classList.add('hidden')
+		closeSheet($('sheet-slash'))
 		const input = $('text')
 		input.value = t.dataset.prefill
 		autoGrow(input)
@@ -3570,7 +3625,6 @@ $('new-form').addEventListener('submit', async (e) => {
 	}
 })
 
-let sessionMenu = null
 const sessionGroups = $('groups')
 sessionGroups.addEventListener('keydown', e => {
 	if (!isDesktop() || !['ArrowUp','ArrowDown'].includes(e.key) || !e.target.matches('.card-open')) return
@@ -3606,9 +3660,9 @@ function openSessionMenu(key, trigger) {
 	if (topOpenSheet()) return false
 	const s = byKey(key)
 	if (!s) return false
-	sessionMenu = { key: s.key, identity: readingKey(s), trigger }
 	const phone = !isDesktop()
 	const inPane = phone && S.pane === key
+	sessionMenu = { key: s.key, target: actionTarget(s), trigger, view: S.view, pane: S.pane, inPane, canCycle: s.status === 'done' }
 	const details = [s.transport === 'cmux' && 'cmux', HARNESS_NAMES[s.harness], s.project, s.branch, typeof s.costUsd === 'number' && s.costUsd > 0 && '$' + s.costUsd.toFixed(2)].filter(Boolean)
 	const item = (action, text, cls = '') => s.transport === 'cmux' && ['handoff','rename','fit','release','kill'].includes(action) ? '' : `<button class="menu-item ${cls}" data-menu="${action}">${text}</button>`
 	const close = item('close', 'Close to history')
@@ -3652,7 +3706,7 @@ sessionMenuBody.addEventListener('click', async (e) => {
 	const menu = sessionMenu
 	const s = byKey(menu?.key)
 	closeSheet($('sheet-menu'))
-	if (!s || readingKey(s) !== menu.identity || (tool && S.pane !== menu.key)) {
+	if (!menuMatches(menu, s) || (tool && S.pane !== menu.key)) {
 		e.stopPropagation()
 		return toast('This session is no longer available.')
 	}
