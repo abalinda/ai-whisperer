@@ -94,7 +94,9 @@ export function claudeLimits(screen) {
 	const lines = screen.split('\n').map((line) => line.trim())
 	const buckets = []
 	for (let i = 0; i < lines.length; i++) {
-		const heading = lines[i].match(/^Current (session|week|month)(?: \(([A-Za-z0-9 .+-]{1,32})\))?$/i)
+		// Newer CLIs append a pace badge. Keep only the plan label.
+		const label = lines[i].split(/\s+·\s+/, 1)[0]
+		const heading = label.match(/^Current (session|week|month)(?: \(([A-Za-z0-9 .+-]{1,32})\))?$/i)
 		if (!heading) continue
 		const row = lines[i + 1]?.match(/(\d+(?:\.\d+)?)%\s*(used|left|remaining)\b/i)
 		if (!row) continue
