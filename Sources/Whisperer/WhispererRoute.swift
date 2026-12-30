@@ -9,6 +9,13 @@ struct WhispererRoute: Equatable, Sendable, Identifiable {
     var id: String { node + ":" + (route ?? "local") }
     var label: String { node == "mac" ? "Mac" : (node == "boat" ? "boat.dev" : "Hetzner") }
     var symbol: String { node == "mac" ? "laptopcomputer" : "server.rack" }
+    var transport: String {
+        switch node {
+        case "mac": String(localized: "commandPalette.currentWork.local", defaultValue: "Local")
+        case "boat": "boat ssh"
+        default: "SSH"
+        }
+    }
 
     static let local = WhispererRoute(node: "mac", route: nil)
     static let configURL = WhispererSnapshot.fileURL.deletingLastPathComponent().appendingPathComponent("machines.json")

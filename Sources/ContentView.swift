@@ -8061,7 +8061,7 @@ struct ContentView: View {
                     commandId: "palette.whisperer.details." + destination.node,
                     title: constant(WhispererMachineDetails.title + " · " + destination.label),
                     subtitle: constant(WhispererModeBar.machineLabel),
-                    keywords: ["machine", "details", "tmux", destination.node], when: { _ in true }
+                    keywords: ["machine", "show machine", "details", "tmux", "resources", destination.node], when: { _ in true }
                 ))
             }
             contributions.append(CommandPaletteCommandContribution(

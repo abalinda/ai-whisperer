@@ -45,7 +45,10 @@ struct WhispererMachineDetails: View {
             HStack(spacing: 10) {
                 Image(systemName: destination.symbol).font(.title2).foregroundStyle(.secondary)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(verbatim: machine.label).font(.headline)
+                    HStack(alignment: .firstTextBaseline, spacing: 7) {
+                        Text(verbatim: machine.label).font(.headline)
+                        Text(verbatim: destination.transport).font(.caption).foregroundStyle(.secondary)
+                    }
                     HStack(spacing: 5) {
                         Circle().fill(machine.online ? Color.green : .secondary).frame(width: 6, height: 6)
                         Text(Self.status(machine)).font(.callout).foregroundStyle(.secondary)
@@ -55,6 +58,7 @@ struct WhispererMachineDetails: View {
                 Button(machine.online ? String(localized: "cloudTree.menu.refresh", defaultValue: "Refresh")
                        : String(localized: "common.retry", defaultValue: "Retry")) { bridge.retry(destination) }
                     .disabled(machine.failure == "removed")
+                    .accessibilityIdentifier("whisperer.retry." + machine.node)
             }
             if node == "mac" && !machine.online {
                 Text(String(localized: "whisperer.machine.local", defaultValue: "You can still open a local shell."))
