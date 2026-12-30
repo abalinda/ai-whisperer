@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT
 // From mobile/ run node test/phone-smoke.cjs [path-to-playwright-core].
+// Set PHONE_BROWSER=webkit for an additional WebKit pass.
 // Only test data. No participant devices, sessions or external services.
 const assert = require('node:assert/strict')
-const { chromium } = require(process.argv[2] || 'playwright')
+const { chromium, webkit } = require(process.argv[2] || 'playwright')
 
 const sessions = ['Review sidebar layout', 'Search results', 'Build summary', 'Release notes'].map((title, i) => ({
 	id: '%' + i, session: 'test-' + i, title, window: '0', project: i % 2 ? 'site' : 'app',
@@ -38,7 +39,14 @@ async function smoke(browser, width, height) {
 		if (file === 'api/answer') answers.push(route.request().postDataJSON())
 		if (file === 'api/pane') return route.fulfill({ json: { text: 'Terminal output', width: 80 } })
 		if (file === 'api/usage') return route.fulfill({ json: {
-			codex: { groups: [{ name: 'Codex', buckets: [{ name: 'Weekly', remainingFraction: .5 }] }] },
+			codex: { groups: [{ name: 'Codex', buckets: [
+				{ name: 'Weekly', remainingFraction: .5 },
+				{ name: 'Small', remainingFraction: .003 },
+				{ name: 'Near full', remainingFraction: .999 },
+				{ name: 'Empty', remainingFraction: 0 },
+				{ name: 'Unknown', remainingFraction: null },
+				{ name: 'Off', disabled: true, remainingFraction: 0 },
+			] }] },
 		} })
 		if (file === 'api/chat') return route.fulfill({ json: url.searchParams.has('since')
 			? { unchanged: true } : { revision: 'test', available: true, items, model: 'Opus' } })
@@ -129,7 +137,8 @@ async function smoke(browser, width, height) {
 	await page.tap('#new-form [data-close]')
 	await page.tap('.tabbar [data-nav=settings]')
 	await page.waitForSelector('#quotas-wrap .quota-row')
-	assert.match(await page.innerText('#quotas-wrap'), /50% left/)
+	assert.deepEqual(await page.locator('#quotas-wrap .quota-row-head span:last-child').allTextContents(),
+		['50% left', '<1% left', '>99% left', 'Exhausted', 'Unavailable', 'Disabled'])
 	await page.tap('#machines summary')
 	assert.match(await page.innerText('#machines'), /Disk/)
 	assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width)
@@ -138,7 +147,7 @@ async function smoke(browser, width, height) {
 }
 
 ;(async () => {
-	const browser = await chromium.launch()
+	const browser = await (process.env.PHONE_BROWSER === 'webkit' ? webkit : chromium).launch()
 	try {
 		for (const [width, height] of [[390, 844], [320, 568], [430, 932]]) await smoke(browser, width, height)
 		console.log('Passed phone keyboard, chat, drafts, menus, filters, prompt, new session and machine settings checks')
