@@ -82,3 +82,11 @@ tmux-*.log
 
 # Locally downloaded prebuilt client for Packages/Shared/CmuxTerminalClient
 Packages/Shared/CmuxTerminalClient/CmuxTerminalClient.xcframework/
+
+# Local Whisperer builds, test output, and machine settings
+/local/
+/.env.*
+/.config/whisperer-cmux/
+/whisperer/machines.json
+/whisperer/sessions.json
+/whisperer/reviews/

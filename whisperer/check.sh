@@ -16,4 +16,12 @@ python3 tests/whisperer/attachment.py "$out/attach"
 "$out/preview" "$out/narrow.png" light 230
 "$out/preview" "$out/wide.png" dark 285
 python3 scripts/wire-app-sources.py --check Sources/Whisperer/*.swift
-python3 scripts/verify-local.py --only project --only swift-syntax --swift-changed whisperer-base-0.65.2
+# The imported cmux snapshot is available in both editions without a local tag.
+base=69b7e0aad94cb6081cf97b75e8e50a985d85df22
+if git rev-parse --verify --quiet "$base^{commit}" >/dev/null; then
+  python3 scripts/verify-local.py --only project --only swift-syntax --swift-changed "$base"
+else
+  # A shallow checkout may not contain the import commit.
+  git ls-files -z 'Sources/Whisperer/*.swift' 'tests/whisperer/*.swift' |
+    python3 scripts/verify-local.py --only project --only swift-syntax --swift-stdin0
+fi

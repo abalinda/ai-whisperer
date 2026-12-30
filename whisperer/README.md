@@ -1,6 +1,6 @@
 # Whisperer for cmux
 
-This Mac fork starts at [cmux 0.65.2](https://github.com/manaflow-ai/cmux/commit/12023d89feb5425c766ba05e8d8e4cfc176e3991). The local tag `whisperer-base-0.65.2` records that revision. The upstream license files remain in place.
+This Mac fork starts at [cmux v0.65.2.2](https://github.com/manaflow-ai/cmux/commit/12023d89feb5425c766ba05e8d8e4cfc176e3991). Use the [mobile companion](../mobile/README.md) to follow tmux sessions on a phone.
 
 ## Sidebar
 
@@ -24,20 +24,26 @@ The tagged app disables the embedded browser and cmux Cloud. The default cmux in
 
 Whisperer remembers a tmux pane identity for each attached tab. When cmux restores a tab, the app looks for that identity in the last snapshot. The attachment command verifies the server PID, session creation time and pane number on the destination. It never asks tmux to detach another client.
 
-The phone keeps using its existing board. Both clients see sessions on the default tmux server on each machine. Plain cmux tabs in this window also appear on the Mac. They do not automatically become tmux sessions. The phone and desktop can show different statuses because they infer activity separately.
+Both the phone and the Mac see sessions on the default tmux server on each machine. Plain cmux tabs in this window also appear on the Mac. They do not automatically become tmux sessions. The phone and desktop can show different statuses because they infer activity separately.
 
 ## Local build
 
 Keep this checkout in place. The tagged build starts the [Node helper](bridge/README.md) from it. The helper stops with the app. Configure any remote machines in the owner-only configuration directory described there. Do not commit the configuration.
 
-Use full Xcode with the Metal toolchain, the pinned submodules, Rust per `Native/DiffSidecar/rust-toolchain.toml`, Bun 1.3.14, Node 22 or later and tmux. From the checkout root, run the following commands.
+Use full Xcode with the Metal toolchain, the pinned submodules, Rust per `Native/DiffSidecar/rust-toolchain.toml`, Bun 1.3.14, Node 22 or later and tmux. The build reads the cmux-tui client from an installed cmux 0.65.2. If that version is unavailable, set `CMUX_TUI_CLIENT_LOCAL` to the path of a matching client.
+
+From the checkout root, run the following commands to check and compile the app without stopping a running copy.
 
 ```sh
 git submodule update --init --recursive --depth 1
 ./whisperer/check.sh
-./whisperer/build.sh
+./whisperer/build.sh --build-only
 ```
 
-The build script uses the matching installed 0.65.2 cmux-tui helper read-only. It uses the upstream pinned GhosttyKit download and skips the optional Zig CLI helper. The output has a separate app name, debug bundle identifier, socket and build directory. It uses the local backend setting, disables cloud dogfooding and keeps global CLI links unchanged. Run `./whisperer/install.sh` after a normal build to install the tagged app in Applications. Later normal builds update that installation. The Finder launcher `whisperer/Whisperer.command` prefers the installed copy. Keep this checkout for the bridge. The script rebuilds only this tag and can stop a running copy of this tag. It does not launch the app. Use `./whisperer/build.sh --build-only` to verify compilation while leaving the running app in place.
+The build uses the pinned GhosttyKit download and skips the optional Zig CLI helper. Whisperer has its own app name, bundle identifier, socket and build directory. It uses the local backend and leaves global CLI links alone.
+
+### Install or update
+
+Save your work first. A normal build can stop the running Whisperer instance. Run `./whisperer/build.sh` and, for a first install, `./whisperer/install.sh`. Later normal builds update the installed copy. To launch, open Whisperer cmux in Applications or use [Whisperer.command](Whisperer.command) in Finder. Keep this checkout for the bridge.
 
 The checks exercise the bridge, the native sidebar with synthetic data, and the attachment command against a disposable tmux server. They also verify Swift syntax and Xcode file membership. Run the tagged app to test full window behavior.
