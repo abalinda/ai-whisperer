@@ -264,7 +264,10 @@ extension TabManager {
             _ = workspace.reorderSurface(panelId: source.panelID, by: index - from)
         case .moveWorkspace(let id, let target, let before):
             if let index = whispererDropIndex(id, target, before) {
-                _ = reorderSidebarWorkspace(tabId: id, toIndex: index, isDragOperation: true)
+                // The native planner collapses groups for promotions and
+                // header drops. Commit the index in that same row space.
+                let topLevel = sidebarReorderUsesTopLevelRows(forDraggedWorkspaceId: id, targetWorkspaceId: target)
+                _ = reorderSidebarWorkspace(tabId: id, toIndex: index, isDragOperation: true, usesTopLevelRows: topLevel)
             }
         case .rename(let id):
             guard let workspace = tabs.first(where: { $0.id == id }) else { return }
@@ -309,9 +312,16 @@ extension TabManager {
     }
 
     private func focusWhispererClient(_ session: WhispererSession) -> Bool {
+        guard let host = WhispererBridge.shared.machines.first(where: {
+            $0.online && $0.node == session.node && $0.route == session.route
+        }) else { return false }
         let managers = AppDelegate.shared?.liveWorkspaceIdentityTabManagers(preferredTabManager: self) ?? [self]
         for manager in managers {
-            guard let client = manager.whispererTabs().first(where: { $0.currentSession(in: [session]) != nil }) else { continue }
+            // Resolve against all panes before comparing identities. A local
+            // tty can move, and a launched shell may already have split.
+            guard let client = manager.whispererTabs().first(where: {
+                $0.currentSession(in: host.sessions)?.identity == session.identity
+            }) else { continue }
             if manager !== self, let app = AppDelegate.shared, let window = app.windowId(for: manager) {
                 _ = app.focusMainWindow(windowId: window)
             }
