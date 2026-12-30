@@ -37,13 +37,15 @@ From the checkout root, run the following commands to check and compile the app 
 ```sh
 git submodule update --init --recursive --depth 1
 ./whisperer/check.sh
-./whisperer/build.sh --build-only
+CMUX_DISABLE_AUTOMATIC_PACKAGE_RESOLUTION=1 ./whisperer/build.sh --build-only
 ```
+
+The environment variable keeps Swift packages at the versions in `Package.resolved`. Without it, Xcode may update the lockfile on a fresh checkout.
 
 The build uses the pinned GhosttyKit download and skips the optional Zig CLI helper. Whisperer has its own app name, bundle identifier, socket and build directory. It uses the local backend and leaves global CLI links alone.
 
 ### Install or update
 
-Save your work first. A normal build can stop the running Whisperer instance. Run `./whisperer/build.sh` and, for a first install, `./whisperer/install.sh`. Later normal builds update the installed copy. To launch, open Whisperer cmux in Applications or use [Whisperer.command](Whisperer.command) in Finder. Keep this checkout for the bridge.
+Save your work first. A normal build can stop the running Whisperer instance. Run `CMUX_DISABLE_AUTOMATIC_PACKAGE_RESOLUTION=1 ./whisperer/build.sh` and, for a first install, `./whisperer/install.sh`. Later normal builds update the installed copy. To launch, open Whisperer cmux in Applications or use [Whisperer.command](Whisperer.command) in Finder. Keep this checkout for the bridge.
 
 The checks exercise the bridge, the native sidebar with synthetic data, and the attachment command against a disposable tmux server. They also verify Swift syntax and Xcode file membership. Run the tagged app to test full window behavior.

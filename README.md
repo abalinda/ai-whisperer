@@ -11,7 +11,7 @@ Read the [build requirements](whisperer/README.md#local-build) first. The build 
 ```sh
 git submodule update --init --recursive --depth 1
 ./whisperer/check.sh
-./whisperer/build.sh --build-only
+CMUX_DISABLE_AUTOMATIC_PACKAGE_RESOLUTION=1 ./whisperer/build.sh --build-only
 ```
 
 The build uses a separate app identity and leaves the running terminal alone. To install Whisperer, follow the [Mac guide](whisperer/README.md). Keep the checkout in place. The app starts its [session bridge](whisperer/bridge/README.md) from this directory.
