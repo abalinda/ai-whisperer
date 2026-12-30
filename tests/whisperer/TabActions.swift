@@ -34,6 +34,8 @@ final class WorkspaceSpy {
 }
 final class ManagerSpy {
     var tabs: [WorkspaceSpy] = []
+    var linked: [WhispererTab] = []
+    func whispererTabs() -> [WhispererTab] { linked }
     var selected = 0
     var stale = 0
     func selectWorkspace(_ workspace: WorkspaceSpy) { selected += 1 }
@@ -96,6 +98,28 @@ struct TabActions {
             failures += 1
         } else {
             print("PASS stale row fails visibly before workspace selection")
+        }
+        // Both open panes moved from a previous project to the same new directory.
+        let live = (1...3).map { index in
+            WhispererSession(node: "mac", id: "%\(index)", session: "demo", title: "demo",
+                              status: "working", harness: "codex", project: "next", created: 1000, pid: 42)
+        }
+        let host = WhispererSnapshot.Machine(node: "mac", label: "Mac", online: true, updatedAt: 1000, sessions: live)
+        router.linked = live.prefix(2).map { row in
+            WhispererTab(workspaceID: UUID(), stableWorkspaceID: UUID(), panelID: UUID(), workspaceTitle: "Work",
+                         title: "shell", selected: false, link: .init(node: "mac", sessionID: row.stableID,
+                                                                     launchName: nil, projectGroup: "mac:project:old"))
+        }
+        for tabs in [router.linked, Array(router.linked.reversed())] {
+            let session = live[2]
+            let tree = WhispererTree(snapshot: [host], tabs: tabs)
+            guard let group = tree.machines[0].groups.first(where: { $0.workspaceID == nil }),
+                  router.offered(session, group: group) == tabs.map(\.workspaceID) else {
+                print("FAIL picker lost destinations after both clients changed directories")
+                failures += 1
+                continue
+            }
+            print("PASS picker follows the current project and sidebar order")
         }
         if failures != 0 { exit(1) }
     }

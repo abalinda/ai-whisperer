@@ -19,3 +19,23 @@ handler = function("Sources/Whisperer/WhispererWorkspace.swift", "performWhisper
 start = handler.index("        case .newTab(")
 print(handler[start:handler.index("\n        case ", start)])
 print('        default: preconditionFailure("Expected new tab")\n        }\n    }\n}')
+
+# Run the picker decision up to the first AppKit call, recording the offered
+# destinations. No alert or real attachment occurs in this fixture.
+source = Path("Sources/Whisperer/WhispererWorkspace.swift").read_text()
+start = source.index("        if workspaceID == nil {", source.index("    private func attachWhispererSession("))
+end = source.index("                let alert = NSAlert()", start)
+print("""
+extension ManagerSpy {
+    func offered(_ session: WhispererSession, group: WhispererTree.Group) -> [UUID] {
+        let workspaceID = group.workspaceID
+""")
+print(source[start:end])
+print(r"""
+                return unique.map(\.workspaceID)
+            }
+        }
+        return []
+    }
+}
+""")
