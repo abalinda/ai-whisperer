@@ -114,6 +114,16 @@ extension Notification.Name {
     static let whispererTabOrderChanged = Notification.Name("whisperer.tabOrderChanged")
 }
 
+extension TerminalPanel {
+    func bindWhispererSession(_ link: WhispererLink) {
+        whispererLink = link
+        WhispererBridge.trackClient(id) { [weak self] in
+            guard let self, self.surface.renderHealth != .shellExited else { return nil }
+            return self.whispererLink
+        }
+    }
+}
+
 extension Workspace {
     var whispererPanelIDs: [UUID] {
         guard layoutMode == .canvas else { return orderedPanelIds }
@@ -203,9 +213,9 @@ extension TabManager {
                   link.sessionID != row.stableID,
                   let workspace = tabs.first(where: { $0.id == tab.workspaceID }),
                   let panel = workspace.terminalPanel(for: tab.panelID) else { continue }
-            panel.whispererLink = WhispererLink(node: row.node, sessionID: row.stableID, launchName: nil,
-                                               projectGroup: link.projectGroup == nil ? nil : row.groupKey,
-                                               route: row.route, evidence: row.evidence)
+            panel.bindWhispererSession(WhispererLink(node: row.node, sessionID: row.stableID, launchName: nil,
+                                                    projectGroup: link.projectGroup == nil ? nil : row.groupKey,
+                                                    route: row.route, evidence: row.evidence))
             WhispererBridge.remember(row, for: panel.stableSurfaceId)
         }
     }
@@ -423,7 +433,7 @@ extension TabManager {
             workspace = created
             terminal = panel
         }
-        terminal.whispererLink = link
+        terminal.bindWhispererSession(link)
         WhispererBridge.shared.startIfNeeded()
         workspace.setPanelCustomTitle(panelId: terminal.id, title: tabTitle, source: .auto)
         workspace.focusPanel(terminal.id)

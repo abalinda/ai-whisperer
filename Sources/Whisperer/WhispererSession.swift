@@ -135,6 +135,10 @@ struct WhispererLink: Equatable {
     let projectGroup: String?
     var route: String? = nil
     var evidence: String? = nil
+
+    func matches(_ row: WhispererSession) -> Bool {
+        node == row.node && route == row.route && (sessionID == row.stableID || launchName == row.session)
+    }
 }
 
 struct WhispererTab: Equatable {
@@ -159,10 +163,7 @@ struct WhispererTab: Equatable {
             return live
         }
         guard let link else { return nil }
-        let matches = sessions.filter {
-            $0.node == link.node && link.route == $0.route &&
-            (link.sessionID == $0.stableID || link.launchName == $0.session)
-        }
+        let matches = sessions.filter(link.matches)
         return matches.count == 1 ? matches.first : nil
     }
 }

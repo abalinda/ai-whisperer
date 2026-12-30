@@ -23,7 +23,7 @@ final class WhispererBridge {
     @ObservationIgnored private var connected = false
     @ObservationIgnored private var requests: [(String, WhispererRoute, Bool)] = []
     @ObservationIgnored private var inspectors: [String: Set<UUID>] = [:]
-    @ObservationIgnored private var restoring = Set<String>()
+    @ObservationIgnored private var clients: [UUID: @MainActor () -> WhispererLink?] = [:]
 
     private init() {
         guard Self.isEnabled else { return }
@@ -142,6 +142,13 @@ final class WhispererBridge {
             UserDefaults.standard.string(forKey: "whisperer.pane." + id) != nil
     }
 
+    // Only a live panel can own a connection. Computing a command is not a
+    // claim, since the panel may never open or may be closed and reopened.
+    static func trackClient(_ id: UUID, link: @escaping @MainActor () -> WhispererLink?) {
+        shared.clients = shared.clients.filter { $0.value() != nil }
+        shared.clients[id] = link
+    }
+
     // Never reconstruct a command for a stale/offline pane or replay saved SSH
     // text. Manual selection in Machines can review a changed checkout.
     static func restore(_ surface: UUID?) -> (command: String, link: WhispererLink)? {
@@ -150,7 +157,8 @@ final class WhispererBridge {
               let binding = try? JSONDecoder().decode(WhispererBinding.self, from: data),
               let machines = WhispererSnapshot.read()?.availableMachines(at: Int64(Date().timeIntervalSince1970 * 1000)),
               let row = WhispererBinding.row(binding, machines: machines),
-              let command = WhispererAttach.command(for: row), shared.restoring.insert(row.identity).inserted else {
+              !shared.clients.values.contains(where: { $0()?.matches(row) == true }),
+              let command = WhispererAttach.command(for: row) else {
             shared.resumePaused = true
             return nil
         }

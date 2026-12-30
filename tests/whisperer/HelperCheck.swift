@@ -45,5 +45,15 @@ struct HelperCheck {
             exit(1)
         }
         print("PASS an unclaimed connection can be retried")
+        final class Panel {
+            var link: WhispererLink?
+        }
+        var panel: Panel? = Panel()
+        panel?.link = WhispererBridge.restore(surface)?.link
+        WhispererBridge.trackClient(UUID()) { [weak panel] in panel?.link }
+        guard WhispererBridge.restore(surface) == nil else { print("FAIL duplicate client"); exit(1) }
+        panel = nil
+        guard WhispererBridge.restore(surface) != nil else { print("FAIL reconnect after close"); exit(1) }
+        print("PASS a live panel blocks a duplicate and closing it permits a later reconnect")
     }
 }

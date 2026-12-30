@@ -2096,7 +2096,7 @@ extension Workspace {
                 return nil
             }
             if let whisperer, restoredTmuxStartupScript != nil {
-                terminalPanel.whispererLink = whisperer.link
+                terminalPanel.bindWhispererSession(whisperer.link)
                 if whisperer.link.node != "mac" { trackRemoteTerminalSurface(terminalPanel.id) }
             }
             if deferredAgentResumeAdmission { terminalPanel.restoreRecovery.state = .checking }
