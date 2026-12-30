@@ -18,7 +18,7 @@ import { generateVapidKeys, sendPush } from './push.mjs'
 import { openVoiceSocket } from './voice-stream.mjs'
 import { createWorkspaceStore } from './workspace-store.mjs'
 import { cmuxPanes, cmuxRequest } from './adapters/cmux.mjs'
-import { installSockets, openTerminal } from './terminal.mjs'
+import { installSockets, openTerminal, requireConfirmedState } from './terminal.mjs'
 import {
 	AGY_MODES,
 	addAgyRecord,
@@ -2386,8 +2386,8 @@ const routes = {
 		}
 	},
 	// Applied at once at the idle prompt; while the agent works or asks something, it waits for the turn to end.
-	'POST switch': async ({ pane, model, effort, cancel }) => {
-		const paneInfo = await paneOf(pane)
+	'POST switch': ({ pane, model, effort, cancel, created, terminalId, expected }) => enqueuePane(pane, async () => {
+		const paneInfo = await writablePane(pane, created, terminalId)
 		if (cancel) {
 			pendingSwitch.delete(pane)
 			persistRuntime()
@@ -2396,6 +2396,7 @@ const routes = {
 		}
 		if (!model && !effort) throw new Error('Pick a model or an effort level.')
 		const s = (await sessions()).find((x) => x.id === pane)
+		requireConfirmedState(s, expected, created, terminalId)
 		if (s?.harness === 'codex') throw new Error('Use /model in the Codex terminal.')
 		const isAgy = s?.harness === 'agy'
 		const isClaudeCmd = paneInfo.command === 'claude' || /^\d+\.\d+/.test(paneInfo.command) || launched.has(pane)
@@ -2416,7 +2417,7 @@ const routes = {
 		if (idleReady) {
 			pendingSwitch.delete(pane)
 			persistRuntime()
-			const result = await enqueuePane(pane, () => (isAgy ? applyAgySwitch(pane, wanted) : applySwitch(pane, wanted)))
+			const result = await (isAgy ? applyAgySwitch(pane, wanted) : applySwitch(pane, wanted))
 			const { t } = await transcriptState(paneInfo).catch(() => ({ t: null }))
 			return { applied: true, ...result, ...(await modelState(paneInfo, t)) }
 		}
@@ -2424,7 +2425,7 @@ const routes = {
 		persistRuntime()
 		const { t } = await transcriptState(paneInfo).catch(() => ({ t: null }))
 		return { applied: false, ...(await modelState(paneInfo, t)) }
-	},
+	}),
 	'POST shell': async ({ folder, cols, from }) => {
 		// The user may have changed directories since the last state event.
 		// Inherit only a configured folder from the same live terminal.
@@ -2478,7 +2479,7 @@ const routes = {
 			})
 		})
 	},
-	'POST run-bang': async ({ pane, command, cancel, created, terminalId }) => {
+	'POST run-bang': ({ pane, command, cancel, created, terminalId, expected }) => enqueuePane(pane, async () => {
 		await writablePane(pane, created, terminalId)
 		if (cancel) {
 			if (cancel === true) {
@@ -2500,6 +2501,7 @@ const routes = {
 		if (!cmd) throw new Error('Command is empty.')
 		if (Buffer.byteLength(cmd, 'utf8') > 16 * 1024) throw new Error('Command is too large (max 16 KB).')
 		const s = (await sessions()).find((x) => x.id === pane)
+		requireConfirmedState(s, expected, created, terminalId)
 		if (!s) throw Object.assign(new Error('That session is gone.'), { status: 404 })
 		if (s.harness === 'codex') throw new Error('Use the Codex terminal for commands.')
 		// Only hold server-side while a permission/choice prompt is open so raw keys never hit the dialog.
@@ -2514,9 +2516,9 @@ const routes = {
 			return { ok: true, mode: 'queued', queued: true, id: item.id, command: cmd, pendingBang: list }
 		}
 		const isShell = s.status === 'shell'
-		await enqueuePane(pane, () => sendBang(pane, cmd, isShell))
+		await sendBang(pane, cmd, isShell)
 		return { ok: true, mode: isShell ? 'shell' : 'bang', queued: false, command: cmd }
-	},
+	}),
 	'POST key': async ({ pane, key, created, terminalId }) => {
 		if (!Object.hasOwn(KEYS, key)) throw new Error('Unknown key.')
 		await enqueuePane(pane, async () => {

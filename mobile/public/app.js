@@ -483,6 +483,9 @@ const NodeManager = {
 			if (this.nodes.get(nodeId) === node) this.requireLogin(node)
 			throw new Error(data.error || 'Log in first.')
 		}
+		if (res.status === 409 && (apiPath === 'switch' || apiPath === 'run-bang') && this.nodes.get(nodeId) === node) {
+			this.refreshState(node).catch(() => {})
+		}
 		if (!res.ok) throw new Error(data.error || 'Something went wrong. Try again.')
 		return data
 	},
@@ -908,6 +911,14 @@ const readingKey = (s) => JSON.stringify([s.key, s.created, NodeManager.get(s.no
 
 // An agent can exit into a shell without the underlying pane changing.
 const actionTarget = s => s && JSON.stringify([readingKey(s), s.terminalId, s.transport, s.harness, s.status === 'shell'])
+
+function confirmedPane(s) {
+	return {
+		pane: s.paneId, created: s.created, terminalId: s.terminalId,
+		expected: { harness: s.harness, status: s.status, prompt: s.prompt?.fingerprint ?? null },
+	}
+}
+
 let paneTool = null
 let sessionMenu = null
 
@@ -1967,7 +1978,8 @@ async function applyModelDraft(override = null) {
 
 async function cancelPendingSwitch() {
 	const parsed = parsePaneKey(S.pane)
-	const target = actionTarget(byKey(S.pane))
+	const s = byKey(S.pane)
+	const target = actionTarget(s)
 	const draft = S.modelDraft
 	if (!parsed || !target) return
 	if (S.modelDraft) {
@@ -1975,7 +1987,7 @@ async function cancelPendingSwitch() {
 		renderModelSheet()
 	}
 	try {
-		const res = await api('switch', { pane: parsed.paneId, cancel: true }, parsed.nodeId)
+		const res = await api('switch', { ...confirmedPane(s), cancel: true }, parsed.nodeId)
 		if (target !== actionTarget(byKey(S.pane))) return
 		S.model = { model: res.model || S.model?.model, modelId: res.modelId || S.model?.modelId || null, effort: res.effort || S.model?.effort, pendingSwitch: null }
 		toast('Queued switch cancelled')
@@ -1999,7 +2011,7 @@ async function switchModel(change) {
 	const target = actionTarget(s)
 	const cat = harnessCatalog(parsed.nodeId, s?.harness || 'claude')
 	try {
-		const res = await api('switch', { pane: parsed.paneId, ...change }, parsed.nodeId)
+		const res = await api('switch', { ...confirmedPane(s), ...change }, parsed.nodeId)
 		if (target !== actionTarget(byKey(S.pane))) return false
 		const parts = []
 		const famHit = change.model ? findFamilyInCatalog(cat, change.model) : null
@@ -2116,7 +2128,7 @@ $('run-bang-go').addEventListener('click', async () => {
 	goBtn.disabled = true
 	goBtn.textContent = s?.status === 'needs-you' ? 'Queuing…' : 'Running…'
 	try {
-		const res = await api('run-bang', { pane: parsed.paneId, created: s.created, terminalId: s.terminalId, command: cmd }, parsed.nodeId)
+		const res = await api('run-bang', { ...confirmedPane(s), command: cmd }, parsed.nodeId)
 		if (tool !== paneTool || tool.target !== actionTarget(byKey(S.pane))) return
 		closeSheet($('sheet-run-bang'))
 		if (res.queued) {

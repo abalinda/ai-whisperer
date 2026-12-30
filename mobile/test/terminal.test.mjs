@@ -7,7 +7,22 @@ import http from 'node:http'
 import { test } from 'node:test'
 import { setTimeout as wait } from 'node:timers/promises'
 import WebSocket from '../vendor/ws/index.js'
-import { installSockets, openTerminal, unescapeControl } from '../terminal.mjs'
+import { installSockets, openTerminal, requireConfirmedState, unescapeControl } from '../terminal.mjs'
+
+test('a phone confirmation applies only to the same agent, pane and question', () => {
+	const expected = { status: 'needs-you', harness: 'claude', prompt: 'first' }
+	const session = { ...expected, prompt: { fingerprint: 'first' }, created: 42, terminalId: 'a' }
+	const check = change => requireConfirmedState({ ...session, ...change }, expected, 42, 'a')
+	check({ note: 'newer display text' })
+	for (const change of [
+		{ status: 'done', prompt: null }, { status: 'shell' }, { harness: 'codex' },
+		{ prompt: { fingerprint: 'next' } }, { prompt: null }, { created: 43 }, { terminalId: 'b' },
+	]) assert.throws(() => check(change), { status: 409 })
+	const idle = { status: 'done', harness: 'claude', prompt: null }
+	requireConfirmedState(idle, idle)
+	assert.throws(() => requireConfirmedState({ ...idle, status: 'working' }, idle), { status: 409 })
+	requireConfirmedState(session, undefined) // Older clients have no confirmation field.
+})
 
 async function fixture(t, handler) {
 	const server = http.createServer()
