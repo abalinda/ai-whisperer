@@ -1,8 +1,12 @@
 import Foundation
 
-@main
+@main @MainActor
 struct HelperCheck {
+    static let suite = "whisperer-fixture-" + UUID().uuidString
+    static let defaults = UserDefaults(suiteName: suite)!
+
     static func main() async throws {
+        defer { defaults.removePersistentDomain(forName: suite) }
         let currentRoot = CommandLine.arguments[1]
         let worker = WhispererWorker()
         var results: [String] = []
@@ -23,5 +27,23 @@ struct HelperCheck {
             exit(1)
         }
         print("PASS the bundled checkout controls probe, provider working directory and attachment")
+        let file = WhispererSnapshot.fileURL
+        guard file.path.hasPrefix(currentRoot + "/.config/whisperer-review/") else { exit(1) }
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let now = Int64(Date().timeIntervalSince1970 * 1000)
+        let raw = try String(contentsOf: target.appendingPathComponent("sessions.json"), encoding: .utf8)
+            .replacingOccurrences(of: "123456", with: String(now))
+            .replacingOccurrences(of: #""pid":8"#, with: #""pid":8,"evidence":"aaaaaaaaaaaaaaaaaaaaaaaa""#)
+        try raw.write(to: file, atomically: true, encoding: .utf8)
+        guard let live = WhispererSnapshot.read()?.availableMachines(at: now).first?.sessions.first else { exit(1) }
+        let surface = UUID()
+        WhispererBridge.remember(live, for: surface)
+        guard WhispererBridge.restore(surface) != nil else { print("FAIL initial verified reconnect"); exit(1) }
+        // No panel was installed. A cancelled or failed launch must be retryable.
+        guard WhispererBridge.restore(surface) != nil else {
+            print("FAIL failed panel creation prevents reconnect for the rest of the app lifetime")
+            exit(1)
+        }
+        print("PASS an unclaimed connection can be retried")
     }
 }

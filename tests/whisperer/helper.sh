@@ -27,5 +27,10 @@ cat > "$bundle/Info.plist" <<XML
 XML
 sdk=/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk
 if [[ ! -d "$sdk" ]]; then sdk="$(xcrun --sdk macosx --show-sdk-path)"; fi
-swiftc -swift-version 6 -sdk "$sdk" Sources/Whisperer/Whisperer{Session,Route,Usage,Worker,Attach}.swift tests/whisperer/HelperCheck.swift -o "$bundle/MacOS/Review"
+# Isolate both persistent stores even if a review app is running on the Mac.
+sed 's#FileManager.default.homeDirectoryForCurrentUser#URL(fileURLWithPath: CommandLine.arguments[1])#g' \
+    Sources/Whisperer/WhispererSession.swift > "$out/Session.swift"
+sed 's/UserDefaults.standard/HelperCheck.defaults/g' Sources/Whisperer/WhispererBridge.swift > "$out/Bridge.swift"
+swiftc -swift-version 6 -sdk "$sdk" "$out/Session.swift" "$out/Bridge.swift" \
+    Sources/Whisperer/Whisperer{Route,Usage,Worker,Attach,Binding}.swift tests/whisperer/HelperCheck.swift -o "$bundle/MacOS/Review"
 CMUXTERM_REPO_ROOT="$out/inherited" "$bundle/MacOS/Review" "$out/current"
