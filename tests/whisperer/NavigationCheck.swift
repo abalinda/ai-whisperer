@@ -94,6 +94,18 @@ struct NavigationCheck {
             print(ok ? "PASS" : "FAIL", "commit grouped drop", index, "top-level", top)
             if !ok { dropFailures += 1 }
         }
+        // Removing membership is a real change even when the projected
+        // top-level index stays at 1. Merely staying in the group is not.
+        grouped.committed = nil
+        grouped.drop(.moveWorkspace(child.id, last.id, true))
+        if grouped.committed?.top != true || grouped.committed?.index != 1 {
+            print("FAIL same-index drop out of the group")
+            dropFailures += 1
+        } else {
+            print("PASS promoting a grouped child can keep the same index")
+        }
+        precondition(!grouped.whispererDropAllowed(child.id, sibling.id, true))
+        precondition(!grouped.whispererDropAllowed(header.id, last.id, true))
         move(sibling.id, below: last.id, index: 2, top: true)
         move(child.id, below: sibling.id, index: 2, top: false)
         let extra = Workspace()

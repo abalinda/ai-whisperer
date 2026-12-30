@@ -70,6 +70,30 @@ struct HelperCheck {
             }
         }
 
+        // A second window may restore after the helper published 'connecting'.
+        // Only the immediately preceding, fresh and verified machine can wait.
+        func duringProbe(_ failure: String, lastSuccess: Int64) throws -> Bool {
+            let pending = """
+            {"version":1,"updatedAt":\(now),"machines":[{"node":"mac","label":"Mac","online":false,
+             "updatedAt":0,"failure":"\(failure)","lastAttempt":\(now),"lastSuccess":\(lastSuccess),"sessions":[]}]}
+            """
+            try pending.write(to: file, atomically: true, encoding: .utf8)
+            guard WhispererAttach.command(for: live) == nil else {
+                print("FAIL manual attachment accepted a pending probe")
+                exit(1)
+            }
+            return WhispererBridge.restore(surface) != nil
+        }
+        let queued = try duringProbe("connecting", lastSuccess: now)
+        let superseded = try duringProbe("connecting", lastSuccess: now - 1)
+        let failed = try duringProbe("auth", lastSuccess: now)
+        if !queued || superseded || failed {
+            print("FAIL restore of a previously verified pane during the first probe", queued, superseded, failed)
+            failures += 1
+        } else {
+            print("PASS restore can queue a verified pane only during its first probe")
+        }
+        try raw.write(to: file, atomically: true, encoding: .utf8)
         // One popover and one palette inspector share a sample. The helper
         // reports a route change between the first request and its response.
         let fake = #"""
