@@ -152,7 +152,8 @@ function start() {
 			const prior = previous.find(row => row?.node === node && row.route === route)
 			const last = prior?.lastSuccess ?? (prior?.online && prior.updatedAt)
 			const lastSuccess = Number.isSafeInteger(last) && last > 0 && last <= Date.now() ? last : undefined
-			const job = { host, state: { node, label, route, online: false, updatedAt: 0, lastSuccess, sessions: [] } }
+			const job = { host, state: { node, label, route, online: false, failure: 'connecting',
+				updatedAt: 0, lastAttempt: Date.now(), lastSuccess, sessions: [] } }
 			jobs.set(node, job)
 			refresh(job)
 			changed = true

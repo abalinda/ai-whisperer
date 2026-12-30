@@ -32,7 +32,7 @@ export function codexLimits(result) {
 		const controls = {
 			spendControlReached: flag(limit.spendControlReached),
 			unlimitedSpend: spend?.limit === 'unlimited' || (cap ? false : undefined),
-			spendRemaining: cap ? fraction(spend.remainingPercent / 100) : undefined,
+			spendRemaining: cap && Number.isFinite(spend.remainingPercent) ? fraction(spend.remainingPercent / 100) : undefined,
 			spendResetAt: cap ? timestamp(spend.resetsAt) : undefined,
 			hasCredits: flag(limit.credits?.hasCredits), unlimitedCredits: flag(limit.credits?.unlimited),
 			creditBalance: amount(limit.credits?.balance),

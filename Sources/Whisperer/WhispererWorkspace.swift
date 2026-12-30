@@ -228,12 +228,21 @@ extension TabManager {
         case .attach(let session, let workspaceID):
             attachWhispererSession(session, to: workspaceID)
         case .newTab(let group):
-            guard let id = group.workspaceID, let workspace = tabs.first(where: { $0.id == id }) else { return }
             let open = group.allRows.compactMap(\.tab)
-            guard let tab = open.first(where: \.focusedInWorkspace) ?? open.first,
-                  let pane = workspace.paneId(forPanelId: tab.panelID) else { return }
-            selectWorkspace(workspace)
+            guard let tab = open.first(where: \.focusedInWorkspace) ?? open.first else { return }
             let target = WhispererRoute(node: group.node, route: tab.link?.route)
+            guard let id = group.workspaceID, let workspace = tabs.first(where: { $0.id == id }),
+                  let pane = workspace.paneId(forPanelId: tab.panelID) else {
+                showWhispererRouteError(target)
+                return
+            }
+            let current = workspace.terminalPanel(for: tab.panelID)?.whispererLink
+            guard target.node == (current?.node ?? "mac"), target.route == current?.route else {
+                showWhispererRouteError(target)
+                return
+            }
+            // The remote opener changes selection only after verifying the route.
+            if target == .local { selectWorkspace(workspace) }
             _ = workspace.newWhispererTab(inPane: pane, anchor: tab.panelID, destination: target)
         case .reorder(let source, let target, let before):
             guard source.workspaceID == target.workspaceID,

@@ -133,7 +133,8 @@ export function usageReader(dir, sample = read, now = Date.now) {
 	function get(provider, force = false) {
 		if (!['codex', 'claude', 'agy'].includes(provider)) throw new Error('Unknown provider')
 		const prior = cache.get(provider)
-		const age = now() - prior?.at
+		// A status line may already be near expiry when the popover opens.
+		const age = now() - (force ? prior?.at : prior?.observedAt)
 		if (prior?.pending || (age >= 0 && age < (force ? 5000 : 90_000))) return prior.promise
 		const entry = { pending: true }
 		entry.promise = Promise.resolve().then(() => sample(provider, dir, force, controller.signal))
@@ -141,7 +142,8 @@ export function usageReader(dir, sample = read, now = Date.now) {
 			.then(data => {
 				entry.pending = false
 				entry.at = now()
-				return { host: 'mac', provider, source: provider, updatedAt: entry.at, ...data }
+				entry.observedAt = data.updatedAt ?? entry.at
+				return { host: 'mac', provider, source: provider, ...data, updatedAt: entry.observedAt }
 			})
 		cache.set(provider, entry)
 		return entry.promise

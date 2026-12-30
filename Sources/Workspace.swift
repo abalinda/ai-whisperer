@@ -1613,10 +1613,15 @@ extension Workspace {
                 snapshot.terminal?.hibernation == nil && snapshot.terminal?.claudeBackgroundViewer == nil &&
                 (snapshot.terminal?.resumeBinding == nil || snapshot.terminal?.resumeBinding?.kind == "tmux")
                 ? WhispererBridge.restore(snapshot.stableSurfaceId) : nil
-            let localTmuxStartCommand = WhispererBridge.hasBinding(snapshot.stableSurfaceId)
+            // A paused Whisperer restore must not fall back to a previously
+            // approved native tmux binding or to a raw saved tmux command.
+            let hasWhispererBinding = WhispererBridge.hasBinding(snapshot.stableSurfaceId)
+            let localTmuxStartCommand = hasWhispererBinding
                 ? whisperer?.command : sessionRestorePolicy.localTmuxStartCommand(snapshot.terminal?.tmuxStartCommand)
             let snapshotRestorableAgent = localTmuxStartCommand == nil ? snapshot.terminal?.agent : nil
-            let persistedResumeBinding = localTmuxStartCommand == nil ? snapshot.terminal?.resumeBinding : nil
+            let suppressTmuxBinding = hasWhispererBinding && snapshot.terminal?.resumeBinding?.kind == "tmux"
+            let persistedResumeBinding = localTmuxStartCommand == nil && !suppressTmuxBinding
+                ? snapshot.terminal?.resumeBinding : nil
             let restorableAgent = Self.restorableAgentForSessionRestore(
                 snapshotRestorableAgent,
                 resumeBinding: persistedResumeBinding
@@ -1810,7 +1815,7 @@ extension Workspace {
             }()
             let restoredBindingLaunch = unresolvedBindingLaunch
             let restorableTmuxStartCommand = localTmuxStartCommand
-                ?? (!restoreStartupBlocked &&
+                ?? (!hasWhispererBinding && !restoreStartupBlocked &&
                     liveSessionOwner == nil &&
                     !stablePanelHasLiveProcess &&
                     !suppressesResumeForBackgroundSession &&
