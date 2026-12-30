@@ -224,6 +224,35 @@ async function smoke(browser, width, height) {
 			checks.push('A queued command could run immediately after the prompt closed')
 			await page.keyboard.press('Escape')
 		}
+		// The server can see a newer state than the phone's most recent refresh.
+		// Successful submissions must carry what the user actually confirmed.
+		for (const action of ['switch', 'run-bang']) {
+			assert.deepEqual(unexpectedActions, [])
+			const model = action === 'switch'
+			if (!model) {
+				Object.assign(rows[1], { status: 'needs-you', prompt: sessions[2].prompt })
+				await refresh()
+			}
+			await menu.tap()
+			await page.tap(model ? '#menu-body [data-model-sheet]' : '#menu-body [data-slash-sheet]')
+			if (model) {
+				await page.tap('#model-body [data-pick-model=sonnet]')
+			} else {
+				await page.fill('#slash-custom-input', '! echo example')
+				await page.tap('#slash-custom-form button')
+			}
+			const request = page.waitForRequest('**/api/' + action)
+			await page.tap(model ? '#model-body [data-apply-switch]' : '#run-bang-go')
+			const body = (await request).postDataJSON()
+			await page.waitForSelector(model ? '#sheet-model' : '#sheet-run-bang', { state: 'hidden' })
+			assert.equal(unexpectedActions.shift(), 'api/' + action)
+			const state = rows[1]
+			if (body.pane !== state.id || body.created !== state.created || body.terminalId !== state.terminalId ||
+				body.expected?.harness !== state.harness || body.expected?.status !== state.status ||
+				body.expected?.prompt !== (state.prompt?.fingerprint ?? null)) checks.push(action + ' omitted confirmation state')
+		}
+		Object.assign(rows[1], { status: 'done', prompt: null })
+		await refresh()
 		await menu.tap()
 		await page.waitForSelector('#menu-body [data-slash-sheet]')
 		Object.assign(rows[1], { status: 'shell', harness: 'shell', model: null, note: 'shell' })
