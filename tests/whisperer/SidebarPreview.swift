@@ -2,6 +2,20 @@
 import AppKit
 import SwiftUI
 
+// Intercept only the window ordering calls in this standalone test binary.
+// The production inspector still initializes and lays out a real AppKit panel.
+@MainActor
+@objc(WhispererTestInspectorPanel)
+final class NSPanel: AppKit.NSPanel {
+    static weak var ordered: NSPanel?
+    static var requestedKey = false
+    override func orderFront(_ sender: Any?) { Self.ordered = self }
+    override func makeKeyAndOrderFront(_ sender: Any?) {
+        Self.requestedKey = true
+        Self.ordered = self
+    }
+}
+
 @main
 struct SidebarPreview {
     static let sample: [WhispererSnapshot.Machine] = {
@@ -38,6 +52,14 @@ struct SidebarPreview {
         let app = NSApplication.shared
         app.setActivationPolicy(.prohibited)
         app.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        WhispererInspectorWindow.shared.show(node: "boat")
+        guard let inspector = NSPanel.ordered, !NSPanel.requestedKey,
+              inspector.becomesKeyOnlyIfNeeded, inspector.styleMask.contains(.nonactivatingPanel) else {
+            print("FAIL opening a machine inspector requests terminal focus")
+            exit(1)
+        }
+        inspector.close()
+        print("PASS machine inspection leaves terminal focus in place")
         let workspace = UUID()
         let row = sample[0].sessions[0]
         let tabs = [WhispererTab(workspaceID: workspace, stableWorkspaceID: workspace, panelID: UUID(),
