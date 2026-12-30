@@ -101,10 +101,10 @@ extension AppDelegate {
         guard WhispererBridge.isEnabled else { return menu }
         let result = menu ?? NSMenu()
         if !result.items.isEmpty { result.insertItem(.separator(), at: 0) }
-        for target in WhispererBridge.destinations.reversed() {
+        for target in WhispererRoute.read().reversed() {
             let item = NSMenuItem(title: target.label, action: #selector(openWhispererMachine(_:)), keyEquivalent: "")
             item.target = self
-            item.representedObject = [context.windowId.uuidString, target.node]
+            item.representedObject = (context.windowId, target)
             item.image = NSImage(systemSymbolName: target.symbol, accessibilityDescription: nil)
             result.insertItem(item, at: 0)
         }
@@ -112,9 +112,9 @@ extension AppDelegate {
     }
 
     @objc private func openWhispererMachine(_ sender: NSMenuItem) {
-        guard let target = sender.representedObject as? [String], target.count == 2,
-              let context = mainWindowContexts.values.first(where: { $0.windowId.uuidString == target[0] }) else { return }
-        context.tabManager.newWhispererWorkspace(node: target[1])
+        guard let (windowID, target) = sender.representedObject as? (UUID, WhispererRoute),
+              let context = mainWindowContexts.values.first(where: { $0.windowId == windowID }) else { return }
+        context.tabManager.newWhispererWorkspace(destination: target)
     }
 
     /// Feature gates for built-in plus-menu rows, evaluated when the menu

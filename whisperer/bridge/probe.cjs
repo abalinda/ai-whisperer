@@ -1,6 +1,6 @@
 // Run only on the machine that owns the panes. Never return terminal text,
 // hook payloads, pane titles, full paths, command arguments or error output.
-const { createHash } = require('node:crypto')
+const describeCheckout = typeof observe === 'function' ? observe : require('./evidence.cjs')
 const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
@@ -19,14 +19,13 @@ function hook(id, suffix, since) {
 		try {
 			const stat = fs.lstatSync(file)
 			if (!stat.isFile() || stat.mtimeMs < since || stat.size > 256 * 1024) continue
-			const raw = fs.readFileSync(file, 'utf8')
-			// The hook limits payload size. Large events can end mid-field.
-			const field = (name) => raw.match(new RegExp('"' + name + '"\\s*:\\s*"([A-Za-z_]+)"'))?.[1]
+			const raw = JSON.parse(fs.readFileSync(file, 'utf8'))
+			if (!raw || typeof raw !== 'object' || Date.now() - stat.mtimeMs > 12 * 60 * 60_000) continue
 			return {
-				event: field('hook_event_name') || field('hookEventName') || field('event'),
-				idle: field('notification_type') === 'idle_prompt',
-				agent: field('agent_state')?.toLowerCase(),
-				confirm: /"tool_confirmation_pending"\s*:\s*true/.test(raw),
+				event: raw.hook_event_name || raw.hookEventName || raw.event,
+				idle: raw.notification_type === 'idle_prompt',
+				agent: typeof raw.agent_state === 'string' ? raw.agent_state.toLowerCase() : undefined,
+				confirm: raw.tool_confirmation_pending === true,
 			}
 		} catch {}
 	}
@@ -35,11 +34,21 @@ function hook(id, suffix, since) {
 function classify(id, command, created) {
 	if (/^-?(?:zsh|bash|fish|sh|dash|login)$/.test(command)) return ['shell', 'shell']
 	if (/^codex(?:[-.].*)?$/.test(command)) {
-		let tail = ''
-		try { tail = tmux('capture-pane', '-p', '-J', '-t', id).trimEnd().split('\n').slice(-16).join('\n') } catch {}
-		if (/trust all and continue|continue without trusting|press enter to (?:confirm|continue)|would you like to (?:run|make|allow)|do you trust|sign in with chatgpt|^\s*›\s*\d+\./im.test(tail)) return ['codex', 'needs-you']
-		if (/esc to (?:interrupt|cancel)/i.test(tail)) return ['codex', 'working']
-		return ['codex', /^\s*›/m.test(tail) ? 'done' : 'running']
+		const event = hook(id, '.codex', created)
+		if (event?.event === 'PermissionRequest' || event?.confirm) return ['codex', 'needs-you']
+		if (event?.event === 'Stop' || event?.idle) return ['codex', 'done']
+		if (['UserPromptSubmit', 'PreToolUse', 'PostToolUse'].includes(event?.event)) return ['codex', 'working']
+		let tail = []
+		try { tail = tmux('capture-pane', '-p', '-J', '-t', id).trimEnd().split('\n').slice(-16).map(x => x.trim()).filter(Boolean) } catch {}
+		// A transcript can quote an old prompt. Only a live, anchored footer is actionable.
+		const active = tail.findLastIndex(line => /esc to (?:interrupt|cancel)/i.test(line))
+		const request = tail.findLastIndex(line => /^(?:press enter to (?:confirm|continue)\b|›\s*\d+[.)]\s+|enter to (?:confirm|continue)\b)/i.test(line))
+		const ready = tail.findLastIndex(line => /^›(?:\s*$|\s+[^\d])/.test(line))
+		if (active >= 0 && active > request && active > ready) return ['codex', 'working']
+		if (ready >= 0 && ready > request) return ['codex', 'done']
+		if (request >= 0 && request >= tail.length - 4) return ['codex', 'needs-you']
+		if (tail.some(line => /trust all and continue|continue without trusting|press enter to (?:confirm|continue)|would you like to (?:run|make|allow)|do you trust|sign in with chatgpt/i.test(line))) return ['codex', 'check']
+		return ['codex', 'running']
 	}
 	// Hook files outlive the foreground process when a shell reuses a pane.
 	const claude = /^(?:claude(?:$|[-.])|\d+\.\d+)/.test(command)
@@ -50,7 +59,7 @@ function classify(id, command, created) {
 	if (agy?.confirm || ['reviewing', 'authenticating', 'error'].includes(agy?.agent)) return [harness, 'needs-you']
 	if (['working', 'tool_use', 'initializing'].includes(agy?.agent)) return [harness, 'working']
 	if (agy?.agent === 'idle' || event?.idle || ['Stop', 'SessionStart'].includes(event?.event)) return [harness, 'done']
-	if (event?.event === 'Notification') return [harness, 'needs-you']
+	if (event?.event === 'Notification' || event?.event === 'PermissionRequest') return [harness, 'needs-you']
 	if (event?.event && event.event !== 'SessionEnd') return [harness, 'working']
 	return [harness, 'running']
 }
@@ -64,6 +73,8 @@ function probe() {
 		throw error
 	}
 	const sessions = []
+	const checkouts = new Map()
+	const deadline = Date.now() + 1600
 	for (const line of listing.split('\n')) {
 		const [id, pid, seconds, command, directory, session, extra] = line.split(separator)
 		if (!session || extra !== undefined || !/^%\d+$/.test(id) || !/^\d+$/.test(seconds) || !/^\d+$/.test(pid)) continue
@@ -71,10 +82,16 @@ function probe() {
 		const [harness, status] = classify(id, command, created)
 		// Distinguish equal directory names without sending full paths to the Mac.
 		const project = path.basename(directory)
-		const projectID = createHash('sha256').update(directory).digest('hex').slice(0, 24)
-		sessions.push({ id, pid: Number(pid), created, harness, status, project, projectID, session })
+		if (!checkouts.has(directory)) {
+			// A slow checkout should not hold the whole machine hostage.
+			const projectID = require('node:crypto').createHash('sha256').update(directory).digest('hex').slice(0, 24)
+			checkouts.set(directory, Date.now() < deadline ? describeCheckout(directory) : { projectID })
+		}
+		sessions.push({ id, pid: Number(pid), created, harness, status, project, ...checkouts.get(directory), session })
 	}
 	return sessions
 }
 
-try { process.stdout.write(JSON.stringify(probe())) } catch { process.exitCode = 1 }
+try { process.stdout.write(JSON.stringify(probe())) } catch (error) {
+	process.exitCode = error.code === 'ENOENT' ? 127 : error.code === 'ETIMEDOUT' ? 124 : 1
+}

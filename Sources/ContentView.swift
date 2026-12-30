@@ -8055,6 +8055,21 @@ struct ContentView: View {
                 }
             )
         )
+        if WhispererBridge.isEnabled {
+            for destination in WhispererBridge.shared.destinations {
+                contributions.append(CommandPaletteCommandContribution(
+                    commandId: "palette.whisperer.details." + destination.node,
+                    title: constant(WhispererMachineDetails.title + " · " + destination.label),
+                    subtitle: constant(WhispererModeBar.machineLabel),
+                    keywords: ["machine", "show machine", "details", "tmux", "resources", destination.node], when: { _ in true }
+                ))
+            }
+            contributions.append(CommandPaletteCommandContribution(
+                commandId: "palette.whisperer.usage", title: constant(WhispererUsageView.title),
+                subtitle: constant("Mac"), keywords: ["usage", "limits", "codex", "claude", "antigravity"],
+                when: { _ in true }
+            ))
+        }
         contributions.append(
             CommandPaletteCommandContribution(
                 commandId: "palette.toggleWorkspacePin",
@@ -9265,6 +9280,16 @@ struct ContentView: View {
                 return
             }
             tabManager.clearCustomDescription(tabId: workspace.id)
+        }
+        if WhispererBridge.isEnabled {
+            for node in ["mac", "boat", "hetzner"] {
+                registry.register(commandId: "palette.whisperer.details." + node) {
+                    WhispererInspectorWindow.shared.show(node: node)
+                }
+            }
+            registry.register(commandId: "palette.whisperer.usage") {
+                WhispererInspectorWindow.shared.show(node: nil)
+            }
         }
         registry.register(commandId: "palette.toggleWorkspacePin") {
             guard let workspace = tabManager.selectedWorkspace else {
@@ -11396,7 +11421,7 @@ struct VerticalTabsSidebar: View, Equatable {
     )
     @State private var keyboardShortcutSettingsObserver = KeyboardShortcutSettingsObserver.shared
     @State var dragState = SidebarDragState()
-    @State private var showsWhisperer = WhispererBridge.isEnabled
+    @AppStorage("whisperer.showsMachines") private var showsWhisperer = false
     // Bonsplit tab drags arrive through AppKit pasteboard callbacks, not
     // `SidebarDragState`, so they need a separate transient collection flag.
     @State private var isBonsplitWorkspaceDropTargetCollectionActive = false
@@ -11975,32 +12000,20 @@ struct VerticalTabsSidebar: View, Equatable {
         )
         let _ = SidebarProfilingSignposts.end(signpost)
         ZStack(alignment: .bottomLeading) {
-            if showsWhisperer {
-                WhispererWindowSidebar(
-                    manager: tabManager,
-                    selectedTabIds: $selectedTabIds,
-                    lastSidebarSelectionIndex: $lastSidebarSelectionIndex,
-                    onClose: { showsWhisperer = false }
-                )
-                .padding(.top, SidebarWorkspaceScrollInsets.workspaceList.top)
-                .padding(.bottom, 40)
-            } else {
-                VStack(spacing: 0) {
-                    if WhispererBridge.isEnabled {
-                        Button { showsWhisperer = true } label: {
-                            HStack {
-                                Image(systemName: "terminal")
-                                Text(verbatim: "whisperer_").font(.system(.headline, design: .monospaced))
-                                Spacer()
-                                Image(systemName: "chevron.right")
-                            }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
+            VStack(spacing: 0) {
+                if WhispererBridge.isEnabled {
+                    WhispererWindowBar(manager: tabManager, machines: $showsWhisperer)
                         .padding(.top, SidebarWorkspaceScrollInsets.workspaceList.top)
-                    }
+                }
+                if WhispererBridge.isEnabled && showsWhisperer {
+                    WhispererWindowSidebar(
+                        manager: tabManager,
+                        selectedTabIds: $selectedTabIds,
+                        lastSidebarSelectionIndex: $lastSidebarSelectionIndex,
+                        numberedWorkspaceIndexById: numberedWorkspaceIndexById
+                    )
+                    .padding(.bottom, 40)
+                } else {
                     if CmuxExtensionSidebarSelection.resolvesToDefaultSidebar(effectiveProviderId: effectiveExtensionSidebarProviderId) {
                         workspaceScrollArea(renderContext: renderContext)
                     } else {

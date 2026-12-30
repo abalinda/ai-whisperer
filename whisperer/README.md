@@ -2,19 +2,30 @@
 
 This Mac fork starts at [cmux v0.65.2.2](https://github.com/manaflow-ai/cmux/commit/12023d89feb5425c766ba05e8d8e4cfc176e3991). Use the [mobile companion](../mobile/README.md) to follow tmux sessions on a phone.
 
-## Sidebar
+## Workspaces and pins
 
-Expand a machine to see workspaces, then expand a workspace to see tabs. Open cmux panels follow the window's tab order. Detached tmux panes appear under their working directory in creation order. Directory names can repeat across checkouts. A machine-local path fingerprint keeps these groups separate.
+**Workspaces** opens first. Select a workspace and click the pin next to the view switcher. Click again to unpin. The right-click menu and **Pin Workspace** in the command palette use the same cmux action. Pins stay with the workspace across restarts, moves and changes of view.
 
-- Click a tab to focus it. Select a detached session to attach it. Other sessions in that project open as tabs in the same workspace.
-- Use **+** beside a machine to create a workspace. The cloud icon and titlebar menu offer the same destinations. Remote workspaces start a shell in a new tmux session. New Mac workspaces use a local shell.
-- Use **+** beside an open workspace for another terminal. Right-click for rename and close actions. Closing a tab leaves its tmux session running unless the shell exits or the tmux configuration ends it.
-- Drag a tab from the terminal tab strip onto the sidebar to move it into a new workspace on the same machine. As in cmux, the source workspace must have another panel.
-- Drag a tab onto a sibling in the tree to reorder the tab strip, or use **Move Up** and **Move Down** in the row menu. In the tab strip, drag normally or right-click and choose **Move Tab** to reorder left or right. Tabs stay within their pane. Detached sessions have a separate saved order within a project. Drag open workspace headers within one machine to reorder them.
-- Search by machine, workspace, tab, project or agent. **Needs input** appears when a decision is pending. Clearing the filters restores your expanded groups.
-- The sidebar icon beside **whisperer_** switches to the original workspace list. Click **whisperer_** to return.
+The native list owns workspace order, group expansion, drag boundaries and shortcuts. With the default bindings, **⌘1–8** select visible workspace rows and **⌘9** picks the last one. Group headers and collapsed children do not take numbers. A pinned workspace moves within its pin tier.
 
-The tagged app disables the embedded browser and cmux Cloud. The default cmux installation keeps its own settings.
+## Machines
+
+Choose **Machines** to browse the same work by host. Whisperer remembers your choice. Click the **ⓘ** beside Mac, boat.dev or Hetzner for probe status, last attempt, last success, pane counts and an on-demand resource sample. **Machine details** in the command palette also works with the sidebar hidden. A failed probe on the Mac still allows a new local terminal.
+
+- Use **+** beside a machine to create a workspace. The cloud icon and titlebar menu offer the same destinations. A remote workspace starts a new tmux shell.
+- Click the workspace title to select it. Use its chevron to expand it and its pin to change the native pin. A mixed workspace can appear under two hosts with the same workspace number.
+- **⌘T** uses the focused pane. The tab strip **+** uses that strip’s pane, even when another split has focus. The workspace **+** uses the focused tab on that host when possible. The badges beside tabs identify the numbered shortcuts in the focused pane.
+- Drag above or below a sibling, or use **Move Up** and **Move Down**. Tabs stay in their pane. A tab-strip drag to the sidebar creates a new workspace if another panel remains in the source. Reordering filtered, detached panes preserves the hidden neighbors.
+- Click an open tab to focus it or select a detached pane to attach it. When multiple workspaces match the current project, choose a destination or create a workspace. The choice follows the pane across reordering and temporary disconnects.
+- Search by machine, workspace, tab, project or agent. **Needs input** counts each waiting tmux pane once. **Check session** marks uncertain activity. Neither state sends a response to the terminal.
+
+## Subscription usage
+
+Click the gauge in either view or choose **Subscription usage** from the command palette. Opening the panel reads the Mac’s local Codex, Claude Code and Antigravity CLIs. **Refresh** asks for newer readings. See [provider setup](bridge/README.md#subscription-readings) for the optional Claude status-line integration.
+
+A remaining percentage describes one window. Check the reset, age, included-usage policy, spend control and credits separately. Missing windows stay unknown. The panel never combines accounts across hosts or authorizes work.
+
+The Whisperer build disables the embedded browser and cmux Cloud. The default cmux installation keeps its own settings.
 
 ## Terminal controls
 
@@ -22,7 +33,7 @@ The tagged app disables the embedded browser and cmux Cloud. The default cmux in
 - **⌘-click** a web link to open it in the Mac’s default browser. Right-click for **Open Link in Default Browser** or **Copy Link**. Whisperer can join a URL that a terminal app prints across full rows of the visible grid.
 - A remote sign-in may redirect to a port on the remote machine. If the Mac browser cannot reach that page and the terminal asks for a redirect URL, paste the full address from the browser into that prompt.
 
-Whisperer remembers a tmux pane identity for each attached tab. When cmux restores a tab, the app looks for that identity in the last snapshot. The attachment command verifies the server PID, session creation time and pane number on the destination. It never asks tmux to detach another client.
+Closing a tab usually leaves its tmux session running. Before reconnecting, Whisperer checks a fresh snapshot, the configured destination, tmux server and pane identity, and available checkout evidence. It verifies the pane again on the host before attaching. If the machine or revision changed, review the current session in **Machines** or cancel. An offline or ambiguous restore pauses. Whisperer never asks tmux to detach another client.
 
 Both the phone and the Mac see sessions on the default tmux server on each machine. Plain cmux tabs in this window also appear on the Mac. They do not automatically become tmux sessions. The phone and desktop can show different statuses because they infer activity separately.
 
@@ -43,6 +54,18 @@ CMUX_DISABLE_AUTOMATIC_PACKAGE_RESOLUTION=1 ./whisperer/build.sh --build-only
 The environment variable keeps Swift packages at the versions in `Package.resolved`. Without it, Xcode may update the lockfile on a fresh checkout.
 
 The build uses the pinned GhosttyKit download and skips the optional Zig CLI helper. Whisperer has its own app name, bundle identifier, socket and build directory. It uses the local backend and leaves global CLI links alone.
+
+### Try an isolated build
+
+Use the `whisp-review` tag to test the desktop beside a regular install. Set `CMUX_TUI_CLIENT_LOCAL` to the matching client first. Run the following in the configured build environment.
+
+```sh
+CMUX_DEV_BACKEND_MODE=local CMUX_DEV_CLOUD_ENABLED=0 CMUX_SKIP_ZIG_BUILD=1 \
+  CMUX_DISABLE_AUTOMATIC_PACKAGE_RESOLUTION=1 \
+  ./scripts/reload.sh --tag whisp-review --no-global-cli-links --swift-frontend-workaround
+```
+
+Open the tagged build printed by the script. This replaces only that review tag. It uses its own app preferences, helper and `~/.config/whisperer-review/` directory. Configure remote aliases there only if you want them in the preview. Configured machines still refer to real sessions. Use a disposable tmux server to test changes.
 
 ### Install or update
 

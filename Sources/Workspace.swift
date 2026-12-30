@@ -1613,10 +1613,15 @@ extension Workspace {
                 snapshot.terminal?.hibernation == nil && snapshot.terminal?.claudeBackgroundViewer == nil &&
                 (snapshot.terminal?.resumeBinding == nil || snapshot.terminal?.resumeBinding?.kind == "tmux")
                 ? WhispererBridge.restore(snapshot.stableSurfaceId) : nil
-            let localTmuxStartCommand = whisperer?.command ?? sessionRestorePolicy
-                .localTmuxStartCommand(snapshot.terminal?.tmuxStartCommand)
+            // A paused Whisperer restore must not fall back to a previously
+            // approved native tmux binding or to a raw saved tmux command.
+            let hasWhispererBinding = WhispererBridge.hasBinding(snapshot.stableSurfaceId)
+            let localTmuxStartCommand = hasWhispererBinding
+                ? whisperer?.command : sessionRestorePolicy.localTmuxStartCommand(snapshot.terminal?.tmuxStartCommand)
             let snapshotRestorableAgent = localTmuxStartCommand == nil ? snapshot.terminal?.agent : nil
-            let persistedResumeBinding = localTmuxStartCommand == nil ? snapshot.terminal?.resumeBinding : nil
+            let suppressTmuxBinding = hasWhispererBinding && snapshot.terminal?.resumeBinding?.kind == "tmux"
+            let persistedResumeBinding = localTmuxStartCommand == nil && !suppressTmuxBinding
+                ? snapshot.terminal?.resumeBinding : nil
             let restorableAgent = Self.restorableAgentForSessionRestore(
                 snapshotRestorableAgent,
                 resumeBinding: persistedResumeBinding
@@ -1810,7 +1815,7 @@ extension Workspace {
             }()
             let restoredBindingLaunch = unresolvedBindingLaunch
             let restorableTmuxStartCommand = localTmuxStartCommand
-                ?? (!restoreStartupBlocked &&
+                ?? (!hasWhispererBinding && !restoreStartupBlocked &&
                     liveSessionOwner == nil &&
                     !stablePanelHasLiveProcess &&
                     !suppressesResumeForBackgroundSession &&
@@ -2091,7 +2096,7 @@ extension Workspace {
                 return nil
             }
             if let whisperer, restoredTmuxStartupScript != nil {
-                terminalPanel.whispererLink = whisperer.link
+                terminalPanel.bindWhispererSession(whisperer.link)
                 if whisperer.link.node != "mac" { trackRemoteTerminalSurface(terminalPanel.id) }
             }
             if deferredAgentResumeAdmission { terminalPanel.restoreRecovery.state = .checking }
@@ -12242,11 +12247,10 @@ final class Workspace: Identifiable, ObservableObject, FilePreviewTabMetadataHos
     /// Create a new terminal surface in the currently focused pane
     @discardableResult
     func newTerminalSurfaceInFocusedPane(focus: Bool? = nil, initialInput: String? = nil) -> TerminalPanel? {
-        if WhispererBridge.isEnabled, initialInput == nil, focus != false,
-           let node = focusedTerminalPanel?.whispererLink?.node, node != "mac" {
-            return owningTabManager?.newWhispererShell(node: node, in: self)
-        }
         guard let focusedPaneId = bonsplitController.focusedPaneId else { return nil }
+        if WhispererBridge.isEnabled, initialInput == nil, focus != false {
+            return newWhispererTab(inPane: focusedPaneId, anchor: focusedPanelId)
+        }
         // In canvas mode, Cmd+T means "new tab in the focused canvas pane":
         // remember the anchor panel so the new one joins its pane instead of
         // floating as a separate canvas pane.
@@ -15467,12 +15471,11 @@ extension Workspace: BonsplitDelegate {
     }
 
     func splitTabBar(_ controller: BonsplitController, didRequestNewTab kind: String, inPane pane: PaneID) {
-        switch kind {
-        case "terminal":
-            _ = newTerminalSurface(inPane: pane, inheritWorkingDirectoryFallback: true)
-        case "browser":
+        if kind == "browser" {
             _ = newBrowserSurface(inPane: pane)
-        default:
+        } else if WhispererBridge.isEnabled {
+            _ = newWhispererTab(inPane: pane, anchor: effectiveSelectedPanelId(inPane: pane))
+        } else {
             _ = newTerminalSurface(inPane: pane, inheritWorkingDirectoryFallback: true)
         }
     }

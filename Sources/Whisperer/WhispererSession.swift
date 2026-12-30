@@ -12,8 +12,20 @@ struct WhispererSession: Decodable, Equatable, Sendable {
     let pid: Int
     var projectID: String? = nil
     var clients: [String]? = nil
+    var route: String? = nil
+    var repositoryID: String? = nil
+    var branch: String? = nil
+    var revision: String? = nil
+    var evidence: String? = nil
 
-    var groupKey: String { node + ":project:" + (projectID ?? (project.isEmpty ? session : project)) }
+    /// A configured alias may be reassigned to a different server.
+    var identity: String { stableID + (route.map { ":" + $0 } ?? "") }
+    var isValid: Bool {
+        pid > 0 && created > 0 && created.isMultiple(of: 1000) &&
+        id.range(of: #"\A%[0-9]{1,10}\z"#, options: .regularExpression) != nil
+    }
+
+    var groupKey: String { node + (route.map { ":" + $0 } ?? "") + ":project:" + (projectID ?? (project.isEmpty ? session : project)) }
     var groupTitle: String { project.isEmpty ? session : project }
 
     // Pane numbers repeat on other machines and can be reused after a tmux restart.
@@ -42,20 +54,45 @@ struct WhispererSnapshot: Decodable, Sendable {
     struct Machine: Decodable, Equatable, Sendable {
         let node: String
         let label: String
-        let online: Bool
+        var online: Bool
         let updatedAt: Int64
-        let sessions: [WhispererSession]
+        var sessions: [WhispererSession]
+        var route: String? = nil
+        var lastSuccess: Int64? = nil
+        var lastAttempt: Int64? = nil
+        var failure: String? = nil
+        var canLaunch: Bool { node == "mac" || online }
+        var waiting: Int { Set(sessions.filter(\.needsInput).map(\.identity)).count }
+        var working: Int { Set(sessions.filter { $0.status == "working" }.map(\.identity)).count }
     }
 
     let version: Int
     let updatedAt: Int64
     let machines: [Machine]
+    var configurationInvalid: Bool? = nil
 
+    static let review = Bundle.main.bundleIdentifier == "com.cmuxterm.app.debug.whisp.review"
+
+    /// Finder can inherit another cmux window's checkout. The app bundle owns
+    /// the helper version. Standalone harnesses have no bundle configuration.
+    static var checkoutRoot: String? {
+        let root: String?
+        if Bundle.main.bundleIdentifier != nil {
+            let settings = Bundle.main.object(forInfoDictionaryKey: "LSEnvironment") as? [String: Any]
+            root = settings?["CMUXTERM_REPO_ROOT"] as? String
+        } else {
+            root = ProcessInfo.processInfo.environment["CMUXTERM_REPO_ROOT"]
+        }
+        guard let root, root.hasPrefix("/") else { return nil }
+        return root
+    }
     static let fileURL = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent(".config/whisperer-cmux/sessions.json")
+        .appendingPathComponent(review
+            ? ".config/whisperer-review/sessions.json" : ".config/whisperer-cmux/sessions.json")
 
     static func read(from file: URL = fileURL) -> WhispererSnapshot? {
-        guard let data = try? Data(contentsOf: file),
+        guard let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize, size < 4_194_304,
+              let data = try? Data(contentsOf: file),
               let value = try? JSONDecoder().decode(Self.self, from: data),
               value.version == 1,
               Set(value.machines.map(\.node)).count == value.machines.count else { return nil }
@@ -69,15 +106,22 @@ struct WhispererSnapshot: Decodable, Sendable {
         return machines.map { machine in
             let online = machine.online && fresh(updatedAt) && fresh(machine.updatedAt)
             var seen = Set<String>()
-            let sessions = online ? machine.sessions.filter { row in
-                row.node == machine.node && row.created > 0 && row.pid > 0 &&
-                row.id.first == "%" && row.id.count > 1 && row.id.dropFirst().allSatisfy { $0.isASCII && $0.isNumber } && seen.insert(row.id).inserted
+            var result = machine
+            result.online = online
+            if !online && (!fresh(updatedAt) || (machine.updatedAt > 0 && !fresh(machine.updatedAt))) {
+                result.failure = "stale"
+            }
+            result.sessions = online ? machine.sessions.filter { row in
+                row.node == machine.node && row.isValid && seen.insert(row.id).inserted
+            }.map { row in
+                var live = row
+                live.route = machine.route
+                return live
             }.sorted { left, right in
                 if left.created != right.created { return left.created < right.created }
                 return left.id.compare(right.id, options: .numeric) == .orderedAscending
             } : []
-            return Machine(node: machine.node, label: machine.label, online: online,
-                           updatedAt: machine.updatedAt, sessions: sessions)
+            return result
         }
     }
 }
@@ -89,6 +133,12 @@ struct WhispererLink: Equatable {
     let sessionID: String?
     let launchName: String?
     let projectGroup: String?
+    var route: String? = nil
+    var evidence: String? = nil
+
+    func matches(_ row: WhispererSession) -> Bool {
+        node == row.node && route == row.route && (sessionID == row.stableID || launchName == row.session)
+    }
 }
 
 struct WhispererTab: Equatable {
@@ -101,6 +151,11 @@ struct WhispererTab: Equatable {
     var link: WhispererLink? = nil
     var localTTY: String? = nil
     var paneKey: String? = nil
+    var paneNumber: Int? = nil
+    var tabDigit: Int? = nil
+    var workspaceDigit: Int? = nil
+    var pinned = false
+    var focusedInWorkspace = false
 
     func currentSession(in sessions: [WhispererSession]) -> WhispererSession? {
         if (link?.node ?? "mac") == "mac", let localTTY,
@@ -108,7 +163,8 @@ struct WhispererTab: Equatable {
             return live
         }
         guard let link else { return nil }
-        return sessions.first { $0.node == link.node && (link.sessionID == $0.stableID || link.launchName == $0.session) }
+        let matches = sessions.filter(link.matches)
+        return matches.count == 1 ? matches.first : nil
     }
 }
 
@@ -116,7 +172,7 @@ struct WhispererTree {
     struct Leaf: Identifiable {
         let tab: WhispererTab?
         let session: WhispererSession?
-        var id: String { tab?.panelID.uuidString ?? session?.stableID ?? "" }
+        var id: String { tab?.panelID.uuidString ?? session?.identity ?? "" }
         var title: String { tab?.title ?? session?.displayTitle ?? "" }
         var selected: Bool { tab?.selected == true }
         var needsInput: Bool { session?.needsInput == true }
@@ -129,25 +185,39 @@ struct WhispererTree {
         let workspaceID: UUID?
         var rows: [Leaf]
         var canClose = true
+        var candidates: [WhispererTab] = []
+        var unfilteredRows: [Leaf]? = nil
+        var allRows: [Leaf] { unfilteredRows ?? rows }
+        var pinned: Bool { allRows.first?.tab?.pinned == true }
+        var workspaceDigit: Int? { allRows.first?.tab?.workspaceDigit }
+        var stableWorkspaceID: UUID? { allRows.first?.tab?.stableWorkspaceID }
 
         func label(for leaf: Leaf) -> String {
-            guard let session = leaf.session, rows.contains(where: { $0.id != leaf.id && $0.title == leaf.title })
-            else { return leaf.title }
-            return "\(leaf.title) · \(session.id)"
+            let matches = allRows.filter { $0.title == leaf.title }
+            guard matches.count > 1 else { return leaf.title }
+            if let session = leaf.session, matches.filter({ $0.session?.id == session.id }).count == 1 {
+                return "\(leaf.title) · \(session.id)"
+            }
+            guard let index = matches.firstIndex(where: { $0.id == leaf.id }) else { return leaf.title }
+            return "\(leaf.title) · \(index + 1)"
         }
 
         func peers(of leaf: Leaf) -> [Leaf] {
-            rows.filter { ($0.tab == nil) == (leaf.tab == nil) && $0.tab?.paneKey == leaf.tab?.paneKey }
+            allRows.filter { ($0.tab == nil) == (leaf.tab == nil) && $0.tab?.paneKey == leaf.tab?.paneKey &&
+                ($0.tab != nil || $0.session?.groupKey == leaf.session?.groupKey) }
         }
 
-        func moved(_ id: String, onto target: Leaf) -> [String]? {
+        func moved(_ id: String, onto target: Leaf, before: Bool? = nil) -> [String]? {
             var ids = peers(of: target).map(\.id)
             guard let from = ids.firstIndex(of: id), let to = ids.firstIndex(of: target.id), from != to else { return nil }
-            ids.insert(ids.remove(at: from), at: to)
+            ids.remove(at: from)
+            let insertion = to - (from < to ? 1 : 0) + ((before ?? (from > to)) ? 0 : 1)
+            ids.insert(id, at: insertion)
             return ids
         }
         var selected: Bool { rows.contains(where: \.selected) }
-        var attention: Int { rows.filter(\.needsInput).count }
+        var waiting: Set<String> { Set(rows.filter(\.needsInput).compactMap { $0.session?.identity }) }
+        var attention: Int { waiting.count }
     }
 
     struct Machine: Identifiable {
@@ -155,7 +225,8 @@ struct WhispererTree {
         let label: String
         let online: Bool
         var groups: [Group]
-        var attention: Int { groups.reduce(0) { $0 + $1.attention } }
+        var host: WhispererSnapshot.Machine
+        var attention: Int { groups.reduce(into: Set<String>()) { $0.formUnion($1.waiting) }.count }
     }
 
     let machines: [Machine]
@@ -178,7 +249,8 @@ struct WhispererTree {
         }
     }
 
-    init(snapshot: [WhispererSnapshot.Machine], tabs: [WhispererTab], detachedOrder: [String] = []) {
+    init(snapshot: [WhispererSnapshot.Machine], tabs: [WhispererTab], detachedOrder: [String] = [],
+         assignments: [String: UUID] = [:]) {
         var rank: [String: Int] = [:]
         for (index, id) in detachedOrder.enumerated() { rank[id] = index }
         var nodes = ["mac"]
@@ -190,7 +262,8 @@ struct WhispererTree {
             let sessions = host?.sessions ?? []
             var groups: [Group] = []
             var used = Set<String>()
-            var projects: [String: Int] = [:]
+            var projects: [String: [Int]] = [:]
+            var detached: [String: Int] = [:]
             var native: [UUID: Int] = [:]
             let localTabs = tabs.filter { ($0.link?.node ?? "mac") == node }
             for tab in localTabs {
@@ -198,23 +271,29 @@ struct WhispererTree {
                 if let row { used.insert(row.stableID) }
                 let index = native[tab.workspaceID] ?? groups.count
                 if index == groups.count {
-                    let attached = localTabs.first { $0.workspaceID == tab.workspaceID && $0.link?.projectGroup != nil }
-                    let project = attached?.currentSession(in: sessions)?.groupKey ?? attached?.link?.projectGroup
-                    let key = node + ":native:" + tab.stableWorkspaceID.uuidString
-                    let id = project.flatMap { projects[$0] == nil ? $0 : nil } ?? key
-                    if let project, id == project { projects[project] = index }
+                    let id = node + ":native:" + tab.stableWorkspaceID.uuidString
                     native[tab.workspaceID] = index
                     let shared = tabs.contains { $0.workspaceID == tab.workspaceID && ($0.link?.node ?? "mac") != node }
                     groups.append(Group(id: id, node: node, title: tab.workspaceTitle,
                                         workspaceID: tab.workspaceID, rows: [], canClose: !shared))
                 }
                 groups[index].rows.append(Leaf(tab: tab, session: row))
+                if let link = tab.link, link.projectGroup != nil, link.route == host?.route,
+                   let project = row?.groupKey ?? link.projectGroup, projects[project]?.contains(index) != true {
+                    projects[project, default: []].append(index)
+                }
             }
             for row in sessions where !used.contains(row.stableID) {
-                let index = projects[row.groupKey] ?? groups.count
+                let options = projects[row.groupKey] ?? []
+                let choice = assignments[row.identity]
+                let saved = choice.flatMap { id in groups.firstIndex { $0.stableWorkspaceID == id } }
+                let suggested = options.count == 1 && choice == nil ? options.first : nil
+                let index = saved ?? suggested ?? detached[row.groupKey] ?? groups.count
                 if index == groups.count {
-                    projects[row.groupKey] = index
-                    groups.append(Group(id: row.groupKey, node: node, title: row.groupTitle, workspaceID: nil, rows: []))
+                    detached[row.groupKey] = index
+                    let candidates = options.compactMap { groups[$0].rows.first?.tab }
+                    groups.append(Group(id: row.groupKey, node: node, title: row.groupTitle,
+                                        workspaceID: nil, rows: [], candidates: candidates))
                 }
                 groups[index].rows.append(Leaf(tab: nil, session: row))
             }
@@ -229,7 +308,8 @@ struct WhispererTree {
                 }
             }
             let label = node == "boat" ? "boat.dev" : host?.label ?? (node == "mac" ? "Mac" : "Hetzner")
-            return Machine(id: node, label: label, online: host?.online ?? false, groups: groups)
+            let details = host ?? .init(node: node, label: label, online: false, updatedAt: 0, sessions: [])
+            return Machine(id: node, label: label, online: details.online, groups: groups, host: details)
         }
     }
 
@@ -242,24 +322,28 @@ struct WhispererTree {
             result.groups = machine.groups.compactMap { group in
                 var match = group
                 let whole = all || group.title.localizedCaseInsensitiveContains(query)
+                match.unfilteredRows = group.allRows
                 match.rows = group.rows.filter { row in
                     (!needsInputOnly || row.needsInput) && (whole || row.title.localizedCaseInsensitiveContains(query)
                         || row.session?.matches(query) == true)
                 }
                 return match.rows.isEmpty ? nil : match
             }
-            return result.groups.isEmpty ? nil : result
+            return result.groups.isEmpty && (needsInputOnly || !all) ? nil : result
         }
     }
 }
 
 enum WhispererAction {
-    case newWorkspace(String)
+    case newWorkspace(WhispererRoute)
     case newTab(WhispererTree.Group)
     case focus(WhispererTab)
-    case attach(WhispererSession, UUID?)
-    case reorder(WhispererTab, WhispererTab)
+    case attach(WhispererSession, WhispererTree.Group)
+    case reorder(WhispererTab, WhispererTab, Bool)
     case moveWorkspace(UUID, UUID, Bool)
+    case moveAdjacent(UUID, Int)
+    case selectWorkspace(UUID)
+    case pin(UUID)
     case rename(UUID)
     case closeWorkspace(UUID)
     case closeTab(WhispererTab)

@@ -3,23 +3,28 @@ import SwiftUI
 struct WhispererSidebar: View {
     let tabs: [WhispererTab]
     let onAction: (WhispererAction) -> Void
-    let onClose: () -> Void
+    let machines: [WhispererSnapshot.Machine]
+    var workspacePrefix = "⌘"
+    var surfacePrefix = "⌃"
+    var workspaceDropAllowed: (UUID, UUID, Bool) -> Bool = { _, _, _ in false }
     var droppedWorkspaceID: UUID? = nil
-    var onRefresh: ([WhispererSnapshot.Machine]) -> Void = { _ in }
-    var previewMachines: [WhispererSnapshot.Machine]? = nil
-    @State private var liveMachines: [WhispererSnapshot.Machine] = []
+    var preview = false
     @State private var query = ""
     @State private var needsInputOnly = false
     @AppStorage("whisperer.closedMachines") private var closedMachines = ""
     @AppStorage("whisperer.openWorkspaces") private var openWorkspaces = ""
     @AppStorage("whisperer.detachedOrder") private var detachedOrder = ""
-    @State private var dropTarget: String?
+    @AppStorage(WhispererAssignments.key) private var destinations = Data()
+    @State private var dropTarget: WhispererDrag.Marker?
+    @State private var draggedItem: String?
+    @State private var inspected: String?
     @State private var searchCollapsed = Set<String>()
 
     private var filtering: Bool { needsInputOnly || !query.trimmingCharacters(in: .whitespaces).isEmpty }
     private var tree: WhispererTree {
-        WhispererTree(snapshot: previewMachines ?? liveMachines, tabs: tabs,
-                      detachedOrder: detachedOrder.split(separator: "\n").map(String.init))
+        WhispererTree(snapshot: machines, tabs: tabs,
+                      detachedOrder: detachedOrder.split(separator: "\n").map(String.init),
+                      assignments: WhispererAssignments.decode(destinations))
     }
     private var selected: WhispererTab? { tabs.first(where: \.selected) }
 
@@ -30,20 +35,9 @@ struct WhispererSidebar: View {
 
     var body: some View {
         let source = tree
-        let machines = source.filtered(query, needsInputOnly: needsInputOnly)
+        let visible = source.filtered(query, needsInputOnly: needsInputOnly)
         let count = source.machines.reduce(0) { $0 + $1.attention }
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text(verbatim: "whisperer_").font(.system(.headline, design: .monospaced))
-                Spacer()
-                Button(action: onClose) {
-                    Image(systemName: "sidebar.left").frame(width: 22, height: 22)
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
-                .help(String(localized: "cloudTree.group.workspaces", defaultValue: "Workspaces"))
-            }
-            .padding(.horizontal, 12)
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                 TextField(String(localized: "search.placeholder", defaultValue: "Search"), text: $query)
@@ -77,10 +71,10 @@ struct WhispererSidebar: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 2) {
-                        ForEach(machines) { machine in
+                        ForEach(visible) { machine in
                             machineSection(machine)
                         }
-                        if machines.isEmpty {
+                        if visible.isEmpty {
                             Text(String(localized: "sessionIndex.search.noResults", defaultValue: "No matching sessions"))
                                 .foregroundStyle(.secondary).padding(10)
                         }
@@ -88,7 +82,7 @@ struct WhispererSidebar: View {
                     .padding(.horizontal, 7)
                 }
                 .onChange(of: selectionPath, initial: true) { _, _ in
-                    guard let panel = selected?.panelID, !filtering, previewMachines == nil else { return }
+                    guard let panel = selected?.panelID, !filtering, !preview else { return }
                     for machine in source.machines {
                         if let group = machine.groups.first(where: \.selected) {
                             setExpanded(machine.id, machine: true, value: true)
@@ -108,26 +102,12 @@ struct WhispererSidebar: View {
         }
         .onChange(of: query) { searchCollapsed.removeAll() }
         .onChange(of: needsInputOnly) { searchCollapsed.removeAll() }
-        .task {
-            guard previewMachines == nil else { return }
-            while !Task.isCancelled {
-                let fresh = await Task.detached(priority: .utility) {
-                    WhispererSnapshot.read()?.availableMachines(at: Int64(Date().timeIntervalSince1970 * 1000)) ?? []
-                }.value
-                guard !Task.isCancelled else { return }
-                if fresh != liveMachines {
-                    liveMachines = fresh
-                    onRefresh(fresh)
-                }
-                try? await Task.sleep(for: .seconds(2))
-            }
-        }
     }
 
     private func expanded(_ id: String, machine: Bool) -> Bool {
         if filtering { return !searchCollapsed.contains(id) }
-        if machine { return previewMachines != nil || !closedMachines.split(separator: "\n").contains(Substring(id)) }
-        return previewMachines != nil || openWorkspaces.split(separator: "\n").contains(Substring(id))
+        if machine { return preview || !closedMachines.split(separator: "\n").contains(Substring(id)) }
+        return preview || openWorkspaces.split(separator: "\n").contains(Substring(id))
     }
 
     private func setExpanded(_ id: String, machine: Bool, value: Bool) {
@@ -151,31 +131,41 @@ struct WhispererSidebar: View {
 
     private func machineSection(_ machine: WhispererTree.Machine) -> some View {
         let open = expanded(machine.id, machine: true)
-        let local = machine.id == "mac"
+        let host = machine.host
+        let destination = host.destination
         return VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 3) {
+            HStack(spacing: 1) {
                 Button { setExpanded(machine.id, machine: true, value: !open) } label: {
-                    HStack(spacing: 7) {
+                    HStack(spacing: 6) {
                         chevron(open)
-                        Image(systemName: local ? "laptopcomputer" : "server.rack")
-                            .frame(width: 16)
+                        Image(systemName: destination.symbol).frame(width: 16)
                         Text(verbatim: machine.label).fontWeight(.semibold).lineLimit(1)
-                        Circle().fill(machine.online || local ? Color.green : .secondary).frame(width: 6, height: 6)
+                        Circle().fill(machine.online ? Color.green : .secondary).frame(width: 6, height: 6)
+                            .accessibilityLabel(Text(WhispererMachineDetails.status(host)))
                         Spacer(minLength: 0)
-                        if !machine.online && !local {
-                            Text(String(localized: "settings.computers.offline", defaultValue: "Offline"))
-                                .font(.caption).foregroundStyle(.secondary)
-                        } else {
-                            Text(verbatim: String(machine.groups.count)).font(.caption).foregroundStyle(.secondary)
+                        if machine.online {
+                            Text(verbatim: String(host.sessions.count)).font(.caption).foregroundStyle(.secondary)
                         }
                     }
                     .frame(height: 30)
                     .contentShape(Rectangle())
                 }
                 .accessibilityIdentifier("whisperer.machine." + machine.id)
-                Button { onAction(.newWorkspace(machine.id)) } label: {
+                .help(WhispererMachineDetails.status(host))
+                Button { inspected = machine.id } label: {
+                    Image(systemName: "info.circle").frame(width: 23, height: 26).contentShape(Rectangle())
+                }
+                .accessibilityIdentifier("whisperer.details." + machine.id)
+                .accessibilityLabel(WhispererMachineDetails.title + " · " + machine.label)
+                .help(WhispererMachineDetails.title)
+                .popover(isPresented: Binding(get: { inspected == machine.id }, set: { if !$0 { inspected = nil } })) {
+                    WhispererMachineDetails(node: machine.id)
+                }
+                Button { onAction(.newWorkspace(destination)) } label: {
                     Image(systemName: "plus").frame(width: 23, height: 26).contentShape(Rectangle())
                 }
+                .disabled(!host.canLaunch)
+                .accessibilityIdentifier("whisperer.newWorkspace." + machine.id)
                 .help(String(localized: "command.newWorkspace.title", defaultValue: "New Workspace") + " · " + machine.label)
                 .foregroundStyle(.secondary)
             }
@@ -186,9 +176,10 @@ struct WhispererSidebar: View {
                 ForEach(machine.groups) { group in
                     workspace(group, in: machine)
                 }
-                if machine.groups.isEmpty && machine.online {
-                    Text(String(localized: "cli.vault.sessions.empty", defaultValue: "No sessions."))
-                        .font(.callout).foregroundStyle(.secondary).padding(.leading, 24)
+                if machine.groups.isEmpty {
+                    Text(machine.online ? String(localized: "cli.vault.sessions.empty", defaultValue: "No sessions.")
+                         : WhispererMachineDetails.status(host))
+                        .font(.callout).foregroundStyle(.secondary).padding(.leading, 24).lineLimit(2)
                 }
             }
             Divider().padding(.vertical, 5)
@@ -197,45 +188,69 @@ struct WhispererSidebar: View {
 
     private func workspace(_ group: WhispererTree.Group, in machine: WhispererTree.Machine) -> some View {
         let open = expanded(group.id, machine: false)
+        let pin = group.pinned
+            ? String(localized: "contextMenu.unpinWorkspace", defaultValue: "Unpin Workspace")
+            : String(localized: "contextMenu.pinWorkspace", defaultValue: "Pin Workspace")
         return VStack(alignment: .leading, spacing: 1) {
             HStack(spacing: 0) {
                 Button { setExpanded(group.id, machine: false, value: !open) } label: {
-                    HStack(spacing: 6) {
-                        chevron(open)
-                        Image(systemName: open ? "folder.fill" : "folder")
-                            .foregroundStyle(group.selected ? Color.accentColor : .secondary)
-                        Text(verbatim: group.title).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
-                        Spacer(minLength: 2)
-                        if group.attention > 0 {
-                            Circle().fill(.orange).frame(width: 6, height: 6)
+                    chevron(open).frame(width: 19, height: 27).contentShape(Rectangle())
+                }
+                .accessibilityLabel(Text(verbatim: group.title))
+                .accessibilityValue(Text(open ? String(localized: "whisperer.expanded", defaultValue: "Expanded") :
+                                                 String(localized: "whisperer.collapsed", defaultValue: "Collapsed")))
+                Button {
+                    if let id = group.workspaceID { onAction(.selectWorkspace(id)) }
+                    else { setExpanded(group.id, machine: false, value: !open) }
+                } label: {
+                    HStack(spacing: 5) {
+                        if group.workspaceID == nil {
+                            Image(systemName: "folder").foregroundStyle(.secondary)
                         }
-                        Text(verbatim: String(group.rows.count)).font(.caption).foregroundStyle(.secondary)
+                        Text(verbatim: group.title).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
+                        Spacer(minLength: 1)
+                        if group.attention > 0 { Circle().fill(.orange).frame(width: 6, height: 6) }
+                        if let digit = group.workspaceDigit, !workspacePrefix.isEmpty {
+                            Text(verbatim: workspacePrefix + String(digit)).font(.caption2).foregroundStyle(.secondary)
+                        }
                     }
                     .frame(height: 27)
                     .contentShape(Rectangle())
                 }
-                if group.workspaceID != nil {
-                    Button { onAction(.newTab(group)) } label: {
-                        Image(systemName: "plus").font(.caption).frame(width: 23, height: 24)
-                            .contentShape(Rectangle())
+                if let id = group.workspaceID {
+                    Button { onAction(.pin(id)) } label: {
+                        Image(systemName: group.pinned ? "pin.fill" : "pin")
+                            .foregroundStyle(group.pinned ? Color.accentColor : .secondary)
+                            .font(.caption).frame(width: 22, height: 25).contentShape(Rectangle())
                     }
+                    .help(pin)
+                    .accessibilityLabel(Text(pin))
+                    .accessibilityIdentifier("whisperer.pin." + id.uuidString)
+                    Button { onAction(.newTab(group)) } label: {
+                        Image(systemName: "plus").font(.caption).frame(width: 23, height: 25).contentShape(Rectangle())
+                    }
+                    .disabled(!machine.host.canLaunch)
                     .foregroundStyle(.secondary)
                     .help(String(localized: "forkConversation.destination.newTab", defaultValue: "New Tab"))
+                    .accessibilityIdentifier("whisperer.newTab." + id.uuidString)
                 }
             }
             .buttonStyle(.plain)
-            .padding(.leading, 21)
+            .padding(.leading, 17)
             .padding(.trailing, group.workspaceID == nil ? 9 : 2)
             .background(group.selected && !open ? Color.accentColor.opacity(0.14) : .clear,
                         in: RoundedRectangle(cornerRadius: 6))
             .contextMenu {
                 if let id = group.workspaceID {
+                    Button(pin) { onAction(.pin(id)) }
                     Button(String(localized: "forkConversation.destination.newTab", defaultValue: "New Tab")) {
                         onAction(.newTab(group))
-                    }
+                    }.disabled(!machine.host.canLaunch)
                     Button(String(localized: "commandPalette.rename.workspaceTitle", defaultValue: "Rename Workspace")) {
                         onAction(.rename(id))
                     }
+                    Button(String(localized: "contextMenu.moveUp", defaultValue: "Move Up")) { onAction(.moveAdjacent(id, -1)) }
+                    Button(String(localized: "contextMenu.moveDown", defaultValue: "Move Down")) { onAction(.moveAdjacent(id, 1)) }
                     if group.canClose {
                         Divider()
                         Button(String(localized: "contextMenu.closeWorkspace", defaultValue: "Close Workspace")) {
@@ -244,73 +259,75 @@ struct WhispererSidebar: View {
                     }
                 }
             }
-            .modifier(WhispererDrag(id: group.canClose ? group.workspaceID.map { "workspace-" + $0.uuidString } : nil, target: $dropTarget) { key in
-                guard let destination = group.workspaceID, group.canClose,
-                      let from = machine.groups.firstIndex(where: { $0.canClose && $0.workspaceID.map { "workspace-" + $0.uuidString } == key }),
-                      let to = machine.groups.firstIndex(where: { $0.id == group.id }),
-                      let source = machine.groups[from].workspaceID, from != to else { return false }
-                onAction(.moveWorkspace(source, destination, from > to))
-                return true
-            })
+            .modifier(WhispererDrag(id: group.workspaceID.map { "workspace-" + $0.uuidString },
+                                     height: 27, source: $draggedItem, marker: $dropTarget, permits: { key, before in
+                guard let id = workspaceSource(key), let target = group.workspaceID else { return false }
+                return workspaceDropAllowed(id, target, before)
+            }, drop: { key, before in
+                if let source = workspaceSource(key), let destination = group.workspaceID {
+                    onAction(.moveWorkspace(source, destination, before))
+                }
+            }))
             if open {
                 ForEach(group.rows) { leaf in
+                    if let number = leaf.tab?.paneNumber,
+                       group.rows.first(where: { $0.tab?.paneKey == leaf.tab?.paneKey })?.id == leaf.id {
+                        HStack(spacing: 5) {
+                            Image(systemName: "rectangle.split.2x1")
+                            Text(String(localized: "command.openRightSidebarToolAsPane.subtitle", defaultValue: "Pane"))
+                            Text(verbatim: String(number))
+                        }
+                        .font(.caption2).foregroundStyle(.secondary).padding(.leading, 37).padding(.top, 3)
+                    }
+                    if leaf.tab == nil, group.workspaceID != nil, group.rows.contains(where: { $0.tab != nil }),
+                       group.rows.first(where: { $0.tab == nil })?.id == leaf.id {
+                        Text(String(localized: "whisperer.detached", defaultValue: "Detached sessions"))
+                            .font(.caption2).foregroundStyle(.secondary).padding(.leading, 37).padding(.top, 3)
+                    }
                     let peers = group.peers(of: leaf)
-                    WhispererSessionRow(row: leaf, label: group.label(for: leaf), workspaceID: group.workspaceID, onAction: onAction,
-                                         peers: peers, move: { source, target in
+                    WhispererSessionRow(row: leaf, label: group.label(for: leaf), group: group,
+                                         surfacePrefix: surfacePrefix, onAction: onAction, peers: peers, move: { source, target in
                         move(source, onto: target, in: group)
                     })
-                    .modifier(WhispererDrag(id: peers.count > 1 ? leaf.id : nil, target: $dropTarget) { id in
-                        move(id, onto: leaf, in: group)
-                    })
+                    .modifier(WhispererDrag(id: peers.count > 1 ? leaf.id : nil, height: 26,
+                                             source: $draggedItem, marker: $dropTarget, permits: { id, before in
+                        guard let order = group.moved(id, onto: leaf, before: before) else { return false }
+                        return order != peers.map(\.id)
+                    }, drop: { id, before in
+                        _ = move(id, onto: leaf, in: group, before: before)
+                    }))
                     .id(leaf.id)
                 }
             }
         }
     }
 
-    private func move(_ id: String, onto target: WhispererTree.Leaf, in group: WhispererTree.Group) -> Bool {
-        guard let order = group.moved(id, onto: target) else { return false }
+    private func workspaceSource(_ key: String) -> UUID? {
+        guard key.hasPrefix("workspace-") else { return nil }
+        return UUID(uuidString: String(key.dropFirst("workspace-".count)))
+    }
+
+    private func move(_ id: String, onto target: WhispererTree.Leaf, in group: WhispererTree.Group,
+                      before: Bool? = nil) -> Bool {
+        guard let order = group.moved(id, onto: target, before: before) else { return false }
         if let tab = target.tab {
-            guard let source = group.rows.first(where: { $0.id == id })?.tab else { return false }
-            onAction(.reorder(source, tab))
+            guard let source = group.allRows.first(where: { $0.id == id })?.tab,
+                  let from = order.firstIndex(of: id), let to = order.firstIndex(of: target.id) else { return false }
+            onAction(.reorder(source, tab, from < to))
         } else {
             let existing = detachedOrder.split(separator: "\n").map(String.init)
-            let live = Set(liveMachines.flatMap(\.sessions).map(\.stableID))
-            let online = Set(liveMachines.filter(\.online).map(\.node))
-            let retained = existing.filter { key in
-                !order.contains(key) && (live.contains(key) || !online.contains(String(key.prefix { $0 != ":" })))
-            }
-            detachedOrder = (retained + order).joined(separator: "\n")
+            let replaced = Set(order)
+            detachedOrder = (existing.filter { !replaced.contains($0) } + order).joined(separator: "\n")
         }
         return true
-    }
-}
-
-private struct WhispererDrag: ViewModifier {
-    let id: String?
-    @Binding var target: String?
-    let drop: (String) -> Bool
-
-    @ViewBuilder func body(content: Content) -> some View {
-        if let id {
-            content
-                .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.accentColor, lineWidth: target == id ? 1.5 : 0)
-                    .allowsHitTesting(false))
-                .draggable("whisperer:" + id)
-                .dropDestination(for: String.self) { values, _ in
-                    guard let value = values.first, value.hasPrefix("whisperer:") else { return false }
-                    return drop(String(value.dropFirst("whisperer:".count)))
-                } isTargeted: { over in
-                    if over { target = id } else if target == id { target = nil }
-                }
-        } else { content }
     }
 }
 
 private struct WhispererSessionRow: View {
     let row: WhispererTree.Leaf
     let label: String
-    let workspaceID: UUID?
+    let group: WhispererTree.Group
+    let surfacePrefix: String
     let onAction: (WhispererAction) -> Void
     let peers: [WhispererTree.Leaf]
     let move: (String, WhispererTree.Leaf) -> Bool
@@ -319,6 +336,7 @@ private struct WhispererSessionRow: View {
     private var status: (String, Color, String) {
         switch row.session?.status {
         case "needs-you": ("exclamationmark.circle.fill", .orange, String(localized: "feed.status.needsInput", defaultValue: "Needs input"))
+        case "check": ("questionmark.circle", .secondary, String(localized: "whisperer.attention.check", defaultValue: "Check session"))
         case "working": ("circle.dotted", .blue, String(localized: "sidebar.status.working", defaultValue: "Working"))
         case "done": ("checkmark.circle", .secondary, String(localized: "sidebar.status.done", defaultValue: "Done"))
         case "running": ("circle", .secondary, String(localized: "agent.generic.status.running", defaultValue: "Running"))
@@ -330,7 +348,7 @@ private struct WhispererSessionRow: View {
         let state = status
         Button {
             if let tab = row.tab { onAction(.focus(tab)) }
-            else if let session = row.session { onAction(.attach(session, workspaceID)) }
+            else if let session = row.session { onAction(.attach(session, group)) }
         } label: {
             HStack(spacing: 6) {
                 Image(systemName: state.0).foregroundStyle(state.1).frame(width: 14)
@@ -338,7 +356,9 @@ private struct WhispererSessionRow: View {
                 Text(verbatim: label).lineLimit(1).truncationMode(.middle)
                     .fontWeight(row.selected ? .semibold : .regular)
                 Spacer(minLength: 0)
-                if let session = row.session, session.harness != "shell" {
+                if let digit = row.tab?.tabDigit, !surfacePrefix.isEmpty {
+                    Text(verbatim: surfacePrefix + String(digit)).font(.caption2).foregroundStyle(.secondary).fixedSize()
+                } else if let session = row.session, session.harness != "shell" {
                     Text(verbatim: session.agentName).font(.caption2).foregroundStyle(.secondary)
                         .fixedSize()
                 }
