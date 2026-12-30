@@ -2241,13 +2241,29 @@ async function paneOf(id, allowCmux = false) {
 	return pane
 }
 
-async function writablePane(id, created, terminalId, allowCmux = false) {
+async function matchingPane(id, created, terminalId, allowCmux = false) {
 	const pane = await paneOf(id, allowCmux)
 	if (pane.transport === 'cmux' && terminalId !== pane.terminalId) throw new Error('Reopen this cmux terminal before sending.')
-	if (pane.synchronized) throw new Error('Turn off synchronized panes before sending input.')
 	if ((created != null && pane.created !== created) || (terminalId && pane.terminalId !== terminalId))
 		throw Object.assign(new Error('This session changed. Reopen it before sending.'), { status: 409 })
 	return pane
+}
+
+async function writablePane(id, created, terminalId, allowCmux = false) {
+	const pane = await matchingPane(id, created, terminalId, allowCmux)
+	if (pane.synchronized) throw new Error('Turn off synchronized panes before sending input.')
+	return pane
+}
+
+// Cancellation removes metadata. Waiting for a terminal write here would
+// let the watcher dispatch the item before its cancellation can be observed.
+function runPaneAction({ pane, created, terminalId, cancel }, perform) {
+	if (cancel) return matchingPane(pane, created, terminalId).then(perform)
+	return enqueuePane(pane, async () => perform(await writablePane(pane, created, terminalId)))
+}
+
+function noLongerPending() {
+	return Object.assign(new Error('This action is no longer pending. It may have already started.'), { status: 409 })
 }
 
 async function serveStatic(res, name, version) {
@@ -2386,10 +2402,10 @@ const routes = {
 		}
 	},
 	// Applied at once at the idle prompt; while the agent works or asks something, it waits for the turn to end.
-	'POST switch': ({ pane, model, effort, cancel, created, terminalId, expected }) => enqueuePane(pane, async () => {
-		const paneInfo = await writablePane(pane, created, terminalId)
+	'POST switch': request => runPaneAction(request, async paneInfo => {
+		const { pane, model, effort, cancel, created, terminalId, expected } = request
 		if (cancel) {
-			pendingSwitch.delete(pane)
+			if (!pendingSwitch.delete(pane)) throw noLongerPending()
 			persistRuntime()
 			const { t } = await transcriptState(paneInfo).catch(() => ({ t: null }))
 			return { cancelled: true, ...(await modelState(paneInfo, t)) }
@@ -2479,16 +2495,14 @@ const routes = {
 			})
 		})
 	},
-	'POST run-bang': ({ pane, command, cancel, created, terminalId, expected }) => enqueuePane(pane, async () => {
-		await writablePane(pane, created, terminalId)
+	'POST run-bang': request => runPaneAction(request, async () => {
+		const { pane, command, cancel, created, terminalId, expected } = request
 		if (cancel) {
-			if (cancel === true) {
-				pendingBang.delete(pane)
-			} else {
-				const rest = (pendingBang.get(pane) || []).filter((item) => item.id !== cancel)
-				if (rest.length) pendingBang.set(pane, rest)
-				else pendingBang.delete(pane)
-			}
+			const list = pendingBang.get(pane) || []
+			const rest = cancel === true ? [] : list.filter(item => item.id !== cancel)
+			if (list.length === rest.length) throw noLongerPending()
+			if (rest.length) pendingBang.set(pane, rest)
+			else pendingBang.delete(pane)
 			persistRuntime()
 			return { ok: true, cancelled: true, pendingBang: pendingBang.get(pane) || [] }
 		}
