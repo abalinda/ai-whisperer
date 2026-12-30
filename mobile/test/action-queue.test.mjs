@@ -25,7 +25,7 @@ function fixture(action, synchronized = false, captureTailLines) {
 	if (model) pendingSwitch.set(pane.id, { model: 'sonnet' })
 	else pendingBang.set(pane.id, [{ id: 'request', command: 'example' }])
 	const { enqueuePane, watch, routes } = handlers.runInNewContext({
-		requireConfirmedState, captureTailLines, hasIdlePrompt: () => false, EFFORTS: new Set(['high']),
+		requireConfirmedState, captureTailLines, hasIdlePrompt: () => false, EFFORTS: new Set(['high']), MODELS: new Set(['sonnet']),
 		pendingSwitch, pendingBang, switchingPanes: new Set(), bangingPanes: new Set(), launched: new Map(), sseClients: new Set(),
 		loadPrefs: async () => ({}), sessions: async () => [{ ...pane }], listPanes: async () => [{ ...pane }],
 		persistRuntime() {}, triggerBroadcast() {}, transcriptState: async () => ({}), modelState: async () => ({}),
@@ -34,7 +34,7 @@ function fixture(action, synchronized = false, captureTailLines) {
 	const cancel = () => routes['POST ' + action]({
 		pane: pane.id, created: pane.created, terminalId: pane.terminalId, cancel: model || 'request',
 	})
-	const changeEffort = () => routes['POST switch']({ pane: pane.id, effort: 'high', created: pane.created, terminalId: pane.terminalId })
+	const changeEffort = model => routes['POST switch']({ pane: pane.id, model, effort: 'high', created: pane.created, terminalId: pane.terminalId })
 	return { cancel, pane, watch, writes, enqueue: fn => enqueuePane(pane.id, fn), pendingSwitch, changeEffort }
 }
 
@@ -47,10 +47,26 @@ test('an effort update waiting for the prompt cannot restore a cancelled model',
 	const updating = f.changeEffort()
 	await captured
 	try { assert.equal((await f.cancel()).cancelled, true) } finally { release('busy') }
-	await updating
-	assert.equal(f.pendingSwitch.get(f.pane.id)?.model, undefined)
-	assert.equal(f.pendingSwitch.get(f.pane.id)?.effort, 'high')
+	await assert.rejects(updating, { status: 409 })
+	assert.equal(f.pendingSwitch.size, 0)
 	assert.deepEqual(f.writes, [])
+})
+
+test('cancelling also invalidates model updates already waiting for the pane', async () => {
+	const f = fixture('switch')
+	let release
+	const waiting = new Promise(resolve => { release = resolve })
+	f.enqueue(() => waiting)
+	const older = f.changeEffort('sonnet')
+	try { assert.equal((await f.cancel()).cancelled, true) } finally { release() }
+	await assert.rejects(older, { status: 409 })
+	f.pane.status = 'done'
+	await f.watch()
+	await f.enqueue(() => {})
+	assert.deepEqual(f.writes, [])
+	f.pane.status = 'working'
+	await f.changeEffort('sonnet')
+	assert.equal(f.pendingSwitch.get(f.pane.id).model, 'sonnet')
 })
 
 for (const action of ['switch', 'run-bang']) {
